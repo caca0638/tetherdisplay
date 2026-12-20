@@ -158,6 +158,14 @@ namespace TetherDisplay.Core
         }
     }
 
+    public sealed class CcdPathSummary
+    {
+        public uint SourceAdapterLow { get; set; }
+        public int SourceAdapterHigh { get; set; }
+        public uint SourceId { get; set; }
+        public bool IsApolloTarget { get; set; }
+    }
+
     public sealed class ApolloStatus
     {
         public bool Installed { get; set; }
@@ -168,6 +176,14 @@ namespace TetherDisplay.Core
         public bool HasActiveStreamSession { get; set; }
         public bool InstantDisconnectConfigured { get; set; }
         public bool SecondaryTaskbarHidden { get; set; }
+        public bool SudoVdaPresent { get; set; }
+        public int SudoVdaErrorCode { get; set; }
+        public bool SudoVdaHealthy { get { return SudoVdaPresent && SudoVdaErrorCode == 0; } }
+
+        public ApolloStatus()
+        {
+            SudoVdaErrorCode = -1;
+        }
     }
 
     public sealed class SystemSnapshot
@@ -176,6 +192,7 @@ namespace TetherDisplay.Core
         public DisplayInfo ApolloVirtualDisplay { get; set; }
         public System.Collections.Generic.List<DisplayInfo> OtherPhysicalDisplays { get; set; }
         public DisplayTopology Topology { get; set; }
+        public bool HasIndependentCcdSource { get; set; }
         public UsbNetworkStatus UsbNetwork { get; set; }
         public AndroidDeviceStatus Android { get; set; }
         public ApolloStatus Apollo { get; set; }

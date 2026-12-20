@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "3.2.0"
+  #define AppVersion "3.3.1"
 #endif
 
 [Setup]
@@ -16,6 +16,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\TetherDisplay.exe
+SetupIconFile=..\assets\TetherDisplay.ico
 OutputDir=..\dist
 OutputBaseFilename=TetherDisplay-Setup
 WizardStyle=modern

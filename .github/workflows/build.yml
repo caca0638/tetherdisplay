@@ -41,6 +41,14 @@ jobs:
           }
           Write-Host "[OK] No external URL or HTTP API patterns matched in src/"
 
+      - name: Check the application icon asset
+        shell: pwsh
+        run: |
+          $icon = "assets/TetherDisplay.ico"
+          if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { throw "Missing $icon" }
+          git ls-files --error-unmatch -- $icon
+          if ($LASTEXITCODE -ne 0) { throw "$icon must be tracked" }
+
       - name: Ensure Inno Setup is available
         shell: pwsh
         run: |
@@ -116,6 +124,12 @@ jobs:
       - name: Verify setup and connector behavior with fixtures
         shell: powershell
         run: .\tests\verify-behavior.ps1 -ExePath .\TetherDisplay.exe
+
+      - name: Ensure the build left the icon unchanged
+        shell: pwsh
+        run: |
+          git diff --exit-code HEAD -- assets/TetherDisplay.ico
+          if ($LASTEXITCODE -ne 0) { throw "The build modified assets/TetherDisplay.ico" }
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

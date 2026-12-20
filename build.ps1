@@ -17,6 +17,7 @@ $csc     = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $wpfDir  = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
 $outExe  = Join-Path $rootDir "TetherDisplay.exe"
 $distDir = Join-Path $rootDir "dist"
+$iconPath = Join-Path $rootDir "assets\TetherDisplay.ico"
 
 function Find-InnoSetupCompiler {
     $command = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -38,6 +39,9 @@ if ($Installer) {
 
 if (-not (Test-Path $csc)) {
     throw "Windows built-in C# compiler not found at $csc"
+}
+if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
+    throw "Application icon not found at $iconPath"
 }
 
 $sources = @(
@@ -75,6 +79,7 @@ $argsList = @(
     "/optimize+",
     "/codepage:65001",
     "/utf8output",
+    "/win32icon:$iconPath",
     "/out:$outExe"
 )
 foreach ($r in $refs) { $argsList += "/reference:$r" }

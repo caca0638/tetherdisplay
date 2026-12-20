@@ -30,6 +30,8 @@ namespace TetherDisplay.Core
         private const uint SDC_APPLY = 0x00000080;
         private const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x00000020;
         private const uint SDC_ALLOW_CHANGES = 0x00000400;
+        private const int DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
+        private const int DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME = 4;
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
         private struct DISPLAY_DEVICE
@@ -179,6 +181,38 @@ namespace TetherDisplay.Core
             [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
             IntPtr currentTopologyId);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_DEVICE_INFO_HEADER
+        {
+            public int type;
+            public uint size;
+            public LUID adapterId;
+            public uint id;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DISPLAYCONFIG_TARGET_DEVICE_NAME
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public uint flags;
+            public uint outputTechnology;
+            public ushort edidManufactureId;
+            public ushort edidProductCodeId;
+            public uint connectorInstance;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+            public string monitorFriendlyDeviceName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string monitorDevicePath;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DISPLAYCONFIG_ADAPTER_NAME
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string adapterDevicePath;
+        }
+
         [DllImport("user32.dll")]
         private static extern int SetDisplayConfig(
             uint numPathArrayElements,
@@ -186,6 +220,12 @@ namespace TetherDisplay.Core
             uint numModeInfoArrayElements,
             [In] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
             uint flags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_TARGET_DEVICE_NAME requestPacket);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_ADAPTER_NAME requestPacket);
 
         public static DisplayTopology GetCurrentTopology()
         {
@@ -228,6 +268,122 @@ namespace TetherDisplay.Core
             var physicals = displays.Where(d => d != null && !d.IsApolloVirtual).ToList();
             if (physicals.Count == 0) return false;
             return physicals.All(p => p.PosX != apollo.PosX || p.PosY != apollo.PosY);
+        }
+
+        public static bool TryGetActiveCcdPaths(out List<CcdPathSummary> summaries)
+        {
+            summaries = new List<CcdPathSummary>();
+            try
+            {
+                uint pathCount, modeCount;
+                int err = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out pathCount, out modeCount);
+                if (err != 0 || pathCount == 0) return false;
+
+                var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+                var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+                err = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+                if (err != 0) return false;
+
+                var vdaTokens = new List<string>();
+                foreach (string instanceId in ApolloController.GetSudoVdaInstanceIds())
+                {
+                    if (!string.IsNullOrEmpty(instanceId))
+                    {
+                        vdaTokens.Add(instanceId.Replace('\\', '#'));
+                    }
+                }
+
+                for (uint i = 0; i < pathCount; i++)
+                {
+                    var p = paths[i];
+                    string friendlyName = "";
+                    string targetPath = "";
+                    string adapterPath = "";
+
+                    var targetInfo = new DISPLAYCONFIG_TARGET_DEVICE_NAME();
+                    targetInfo.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+                    targetInfo.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_TARGET_DEVICE_NAME));
+                    targetInfo.header.adapterId = p.targetInfo.adapterId;
+                    targetInfo.header.id = p.targetInfo.id;
+                    if (DisplayConfigGetDeviceInfo(ref targetInfo) == 0)
+                    {
+                        friendlyName = targetInfo.monitorFriendlyDeviceName ?? "";
+                        targetPath = targetInfo.monitorDevicePath ?? "";
+                    }
+
+                    var adapterInfo = new DISPLAYCONFIG_ADAPTER_NAME();
+                    adapterInfo.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
+                    adapterInfo.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_ADAPTER_NAME));
+                    adapterInfo.header.adapterId = p.targetInfo.adapterId;
+                    adapterInfo.header.id = 0;
+                    if (DisplayConfigGetDeviceInfo(ref adapterInfo) == 0)
+                    {
+                        adapterPath = adapterInfo.adapterDevicePath ?? "";
+                    }
+
+                    bool isApollo =
+                        friendlyName.IndexOf("SudoMaker", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        friendlyName.IndexOf("sudovda", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        targetPath.IndexOf("SudoMaker", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        targetPath.IndexOf("sudovda", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        adapterPath.IndexOf("SudoMaker", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        adapterPath.IndexOf("sudovda", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                    if (!isApollo && vdaTokens.Count > 0 && !string.IsNullOrEmpty(adapterPath))
+                    {
+                        foreach (string tok in vdaTokens)
+                        {
+                            if (adapterPath.IndexOf(tok, StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                isApollo = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    summaries.Add(new CcdPathSummary
+                    {
+                        SourceAdapterLow = p.sourceInfo.adapterId.LowPart,
+                        SourceAdapterHigh = p.sourceInfo.adapterId.HighPart,
+                        SourceId = p.sourceInfo.id,
+                        IsApolloTarget = isApollo
+                    });
+                }
+                return true;
+            }
+            catch
+            {
+                summaries = new List<CcdPathSummary>();
+                return false;
+            }
+        }
+
+        public static List<CcdPathSummary> GetActiveCcdPaths()
+        {
+            List<CcdPathSummary> summaries;
+            return TryGetActiveCcdPaths(out summaries) ? summaries : new List<CcdPathSummary>();
+        }
+
+        public static bool HasIndependentApolloCcdSource(List<CcdPathSummary> activePaths)
+        {
+            if (activePaths == null || activePaths.Count == 0) return false;
+            var apolloPaths = activePaths.Where(p => p != null && p.IsApolloTarget).ToList();
+            var physPaths = activePaths.Where(p => p != null && !p.IsApolloTarget).ToList();
+            if (apolloPaths.Count == 0 || physPaths.Count == 0) return false;
+
+            foreach (var ap in apolloPaths)
+            {
+                foreach (var ph in physPaths)
+                {
+                    if (ap.SourceAdapterLow == ph.SourceAdapterLow &&
+                        ap.SourceAdapterHigh == ph.SourceAdapterHigh &&
+                        ap.SourceId == ph.SourceId)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
 
         public static bool PreservesPhysicalDisplays(List<DisplayInfo> before, List<DisplayInfo> after)
@@ -324,7 +480,11 @@ namespace TetherDisplay.Core
             }
 
             DisplayTopology beforeTopology = GetCurrentTopology();
-            if (IsApolloExtended(beforeTopology, beforePrimary, beforeApollo) && IsApolloIndependentOfAllPhysical(beforeDisplays))
+            List<CcdPathSummary> beforeCcd;
+            bool beforeCcdOk = TryGetActiveCcdPaths(out beforeCcd) && HasIndependentApolloCcdSource(beforeCcd);
+            if (IsApolloExtended(beforeTopology, beforePrimary, beforeApollo) &&
+                IsApolloIndependentOfAllPhysical(beforeDisplays) &&
+                beforeCcdOk)
             {
                 return new ActionResult
                 {
@@ -375,9 +535,12 @@ namespace TetherDisplay.Core
             List<DisplayInfo> afterOtherPhys;
             ClassifyDisplays(afterDisplays, out afterPrimary, out afterApollo, out afterOtherPhys);
             DisplayTopology afterTopology = GetCurrentTopology();
+            List<CcdPathSummary> afterCcd;
+            bool afterCcdOk = TryGetActiveCcdPaths(out afterCcd) && HasIndependentApolloCcdSource(afterCcd);
 
             if (!IsApolloExtended(afterTopology, afterPrimary, afterApollo) ||
                 !IsApolloIndependentOfAllPhysical(afterDisplays) ||
+                !afterCcdOk ||
                 !PreservesPhysicalDisplays(beforeDisplays, afterDisplays))
             {
                 ActionResult revert = RestoreDisplaySnapshot(snap);

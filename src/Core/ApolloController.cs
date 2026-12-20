@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.ServiceProcess;
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
@@ -11,6 +13,8 @@ namespace TetherDisplay.Core
 {
     public sealed class ApolloController
     {
+        public const string AppVersion = "3.3.1";
+
         private readonly string _rootDir;
         private const string ApolloConfigDir = @"C:\Program Files\Apollo\config";
         private static readonly string LastReportPath = Path.Combine(
@@ -18,9 +22,157 @@ namespace TetherDisplay.Core
             "TetherDisplay",
             "last-run-report.json");
 
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint CM_Locate_DevNodeW(out uint pdnDevInst, string pDeviceID, uint ulFlags);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern uint CM_Get_DevNode_Status(out uint pulStatus, out uint pulProblemNumber, uint dnDevInst, uint ulFlags);
+
         public ApolloController(string rootDir)
         {
             _rootDir = rootDir;
+        }
+
+        public bool IsManifestPresent()
+        {
+            try
+            {
+                return File.Exists(Path.Combine(_rootDir, "dependency-hashes.json"));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private const uint DN_HAS_PROBLEM = 0x00000400;
+
+        private static readonly HashSet<string> AllowedInstallSteps = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Artemis",
+            "PlatformTools",
+            "ApolloInstall",
+            "ApolloConfig",
+            "UsbPower",
+            "NetworkAdapter",
+            "ApolloService",
+            "ApolloDriver",
+            "UserDisplayPrefs",
+            "Power",
+            "UsbHubPower"
+        };
+
+        public static List<string> GetSudoVdaInstanceIds()
+        {
+            var results = new List<string>();
+            try
+            {
+                using (var rootKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\ROOT", false))
+                {
+                    if (rootKey == null) return results;
+                    foreach (string className in rootKey.GetSubKeyNames())
+                    {
+                        try
+                        {
+                            using (var parent = rootKey.OpenSubKey(className, false))
+                            {
+                                if (parent == null) continue;
+                                foreach (string subName in parent.GetSubKeyNames())
+                                {
+                                    try
+                                    {
+                                        using (var devKey = parent.OpenSubKey(subName, false))
+                                        {
+                                            if (devKey == null) continue;
+                                            object rawHw = devKey.GetValue("HardwareID");
+                                            bool matched = false;
+                                            var hwArray = rawHw as string[];
+                                            if (hwArray != null)
+                                            {
+                                                foreach (string hw in hwArray)
+                                                {
+                                                    if (!string.IsNullOrWhiteSpace(hw) &&
+                                                        string.Equals(hw.Trim(), @"ROOT\SUDOMAKER\SUDOVDA", StringComparison.OrdinalIgnoreCase))
+                                                    {
+                                                        matched = true;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            else
+                                            {
+                                                var hwStr = rawHw as string;
+                                                if (!string.IsNullOrWhiteSpace(hwStr) &&
+                                                    string.Equals(hwStr.Trim(), @"ROOT\SUDOMAKER\SUDOVDA", StringComparison.OrdinalIgnoreCase))
+                                                {
+                                                    matched = true;
+                                                }
+                                            }
+
+                                            if (matched)
+                                            {
+                                                results.Add(@"ROOT\" + className + "\\" + subName);
+                                            }
+                                        }
+                                    }
+                                    catch { }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return results;
+        }
+
+        public static void InspectSudoVda(out bool present, out int errorCode)
+        {
+            present = false;
+            errorCode = -1;
+            try
+            {
+                foreach (string instanceId in GetSudoVdaInstanceIds())
+                {
+                    uint devInst;
+                    if (CM_Locate_DevNodeW(out devInst, instanceId, 0) != 0)
+                        continue;
+
+                    uint status;
+                    uint problemNumber;
+                    if (CM_Get_DevNode_Status(out status, out problemNumber, devInst, 0) != 0)
+                        continue;
+
+                    present = true;
+                    if ((status & DN_HAS_PROBLEM) == 0)
+                    {
+                        errorCode = 0;
+                        return;
+                    }
+
+                    int code = problemNumber > 0 ? (int)problemNumber : 1;
+                    if (errorCode < 0 || code < errorCode)
+                    {
+                        errorCode = code;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static bool EvaluateSudoVdaDevice(bool present, int configManagerErrorCode)
+        {
+            return present && configManagerErrorCode == 0;
+        }
+
+        public static bool IsStep1Ready(ApolloStatus apollo)
+        {
+            return apollo != null &&
+                   apollo.Installed &&
+                   apollo.Running &&
+                   apollo.InstantDisconnectConfigured &&
+                   EvaluateSudoVdaDevice(apollo.SudoVdaPresent, apollo.SudoVdaErrorCode);
         }
 
         public string GetInstallScriptPath()
@@ -156,6 +308,11 @@ namespace TetherDisplay.Core
 
             st.HasActiveStreamSession = st.Running && IsApolloSessionLogActive();
             st.SecondaryTaskbarHidden = IsSecondaryTaskbarHidden();
+            bool vdaPresent;
+            int vdaErrorCode;
+            InspectSudoVda(out vdaPresent, out vdaErrorCode);
+            st.SudoVdaPresent = vdaPresent;
+            st.SudoVdaErrorCode = vdaErrorCode;
             return st;
         }
 
@@ -364,6 +521,189 @@ namespace TetherDisplay.Core
             {
                 return string.Format("{0} -> report read error (exit code: {1}): {2}", operation, exitCode, ex.Message);
             }
+        }
+
+        private static string[] AllowListFailedStepNames(IEnumerable<string> rawSteps)
+        {
+            var result = new List<string>();
+            if (rawSteps == null) return result.ToArray();
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string raw in rawSteps)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string trimmed = raw.Trim();
+                string safe = AllowedInstallSteps.Contains(trimmed) ? trimmed : "Unknown";
+                if (seen.Add(safe))
+                {
+                    result.Add(safe);
+                }
+            }
+            return result.ToArray();
+        }
+
+        public static void ReadLastReportSummaryFields(out string status, out string[] failedSteps)
+        {
+            status = "None";
+            failedSteps = new string[0];
+            try
+            {
+                if (!File.Exists(LastReportPath)) return;
+                var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+                var report = serializer.Deserialize<RunReport>(File.ReadAllText(LastReportPath));
+                if (report == null) return;
+
+                status = AllowListReportStatus(report.Status);
+                if (report.FailedSteps != null && report.FailedSteps.Length > 0)
+                {
+                    var rawNames = new List<string>();
+                    foreach (var step in report.FailedSteps)
+                    {
+                        if (step != null && !string.IsNullOrWhiteSpace(step.Step))
+                        {
+                            rawNames.Add(step.Step);
+                        }
+                    }
+                    failedSteps = AllowListFailedStepNames(rawNames);
+                }
+            }
+            catch
+            {
+                status = "Unknown";
+                failedSteps = new string[0];
+            }
+        }
+
+        private static string AllowListReportStatus(string raw)
+        {
+            if (string.Equals(raw, "Succeeded", StringComparison.Ordinal)) return "Succeeded";
+            if (string.Equals(raw, "Failed", StringComparison.Ordinal)) return "Failed";
+            if (string.Equals(raw, "Partial", StringComparison.Ordinal)) return "Partial";
+            if (string.IsNullOrEmpty(raw) || string.Equals(raw, "None", StringComparison.Ordinal)) return "None";
+            return "Unknown";
+        }
+
+        private static string AllowListServiceState(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "Unknown";
+            string[] allowed = { "Running", "Stopped", "StartPending", "StopPending", "ContinuePending", "PausePending", "Paused", "NotInstalled", "Unknown" };
+            foreach (string s in allowed)
+            {
+                if (string.Equals(raw, s, StringComparison.OrdinalIgnoreCase)) return s;
+            }
+            return "Unknown";
+        }
+
+        private static string SanitizeSafeToken(string raw, string fallback, int maxLen)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return fallback;
+            string clean = Regex.Replace(raw, @"[^A-Za-z0-9_ .-]", "").Trim();
+            if (clean.Length > maxLen) clean = clean.Substring(0, maxLen).Trim();
+            return string.IsNullOrEmpty(clean) ? fallback : clean;
+        }
+
+        public static string BuildSafeDiagnosticsReport(
+            SystemSnapshot snapshot,
+            string appVersion,
+            string osVersion,
+            string lastReportStatus,
+            string[] lastFailedSteps,
+            bool manifestPresent)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("TetherDisplay Diagnostics (Zero-PII)");
+            sb.AppendLine("AppVersion: " + SanitizeSafeToken(appVersion, AppVersion, 24));
+            sb.AppendLine("OS: " + SanitizeSafeToken(osVersion, "Unknown", 64));
+
+            var apollo = snapshot != null ? snapshot.Apollo : null;
+            if (apollo != null)
+            {
+                sb.AppendLine(string.Format(
+                    "Apollo: Installed={0}, Running={1}, ServiceState={2}, InstantDisconnect={3}",
+                    apollo.Installed,
+                    apollo.Running,
+                    AllowListServiceState(apollo.ServiceState),
+                    apollo.InstantDisconnectConfigured));
+                sb.AppendLine(string.Format(
+                    "SudoVDA: Present={0}, ErrorCode={1}, Healthy={2}",
+                    apollo.SudoVdaPresent,
+                    apollo.SudoVdaErrorCode,
+                    EvaluateSudoVdaDevice(apollo.SudoVdaPresent, apollo.SudoVdaErrorCode)));
+            }
+            else
+            {
+                sb.AppendLine("Apollo: Installed=False, Running=False, ServiceState=Unknown, InstantDisconnect=False");
+                sb.AppendLine("SudoVDA: Present=False, ErrorCode=-1, Healthy=False");
+            }
+
+            if (snapshot != null)
+            {
+                string vdaDisp = snapshot.ApolloVirtualDisplay != null
+                    ? string.Format("{0}x{1}@{2}Hz {3}%",
+                        snapshot.ApolloVirtualDisplay.Width,
+                        snapshot.ApolloVirtualDisplay.Height,
+                        snapshot.ApolloVirtualDisplay.RefreshRateHz,
+                        snapshot.ApolloVirtualDisplay.DpiPercent)
+                    : "Inactive";
+                int physCount = (snapshot.PrimaryDisplay != null ? 1 : 0) +
+                                (snapshot.OtherPhysicalDisplays != null ? snapshot.OtherPhysicalDisplays.Count : 0);
+                sb.AppendLine(string.Format(
+                    "Display: Topology={0}, ApolloVirtual={1}, PhysicalDisplays={2}, ApolloExtended={3}, CcdIndependent={4}",
+                    snapshot.Topology,
+                    vdaDisp,
+                    physCount,
+                    snapshot.IsApolloExtended,
+                    snapshot.HasIndependentCcdSource));
+            }
+            else
+            {
+                sb.AppendLine("Display: Topology=Unknown, ApolloVirtual=Inactive, PhysicalDisplays=0, ApolloExtended=False, CcdIndependent=False");
+            }
+
+            var usb = snapshot != null ? snapshot.UsbNetwork : null;
+            if (usb != null)
+            {
+                sb.AppendLine(string.Format(
+                    "USB: Found={0}, MultipleAdapters={1}, Apipa={2}, StaticIp={3}, HasGateway={4}, SubnetMismatch={5}, VpnActive={6}, WifiConnected={7}",
+                    usb.Found,
+                    usb.MultipleAdaptersDetected,
+                    usb.IsApipa,
+                    usb.IsStaticIp,
+                    usb.HasDefaultGateway,
+                    snapshot.IsSubnetMismatch,
+                    usb.IsVpnActive,
+                    usb.IsWifiConnected));
+            }
+            else
+            {
+                sb.AppendLine("USB: Found=False, MultipleAdapters=False, Apipa=False, StaticIp=False, HasGateway=False, SubnetMismatch=False, VpnActive=False, WifiConnected=False");
+            }
+
+            var adb = snapshot != null ? snapshot.Android : null;
+            if (adb != null)
+            {
+                int devCount = adb.AvailableDevices != null ? adb.AvailableDevices.Count : 0;
+                sb.AppendLine(string.Format(
+                    "ADB: Found={0}, Connected={1}, SelectionRequired={2}, DeviceCount={3}, ArtemisInstalled={4}, ArtemisStreaming={5}",
+                    adb.AdbFound,
+                    adb.Connected,
+                    adb.SelectionRequired,
+                    devCount,
+                    adb.IsArtemisInstalled,
+                    adb.IsArtemisStreaming));
+            }
+            else
+            {
+                sb.AppendLine("ADB: Found=False, Connected=False, SelectionRequired=False, DeviceCount=0, ArtemisInstalled=False, ArtemisStreaming=False");
+            }
+
+            sb.AppendLine("ManifestPresent: " + manifestPresent);
+
+            string safeStatus = AllowListReportStatus(lastReportStatus);
+            string[] allowedSteps = AllowListFailedStepNames(lastFailedSteps);
+            string safeSteps = allowedSteps.Length > 0 ? string.Join(",", allowedSteps) : "None";
+            sb.Append("LastInstallReport: Status=" + safeStatus + ", FailedSteps=" + safeSteps);
+            return sb.ToString();
         }
 
         public static void OpenWindowsDisplaySettings()

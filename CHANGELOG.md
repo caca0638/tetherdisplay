@@ -1,0 +1,39 @@
+# Changelog
+
+## v3.3.1
+
+- Added a shared multi-resolution icon for the Windows application and installer.
+- Added GitHub forms for five-minute USB beta tests and reproducible bug reports.
+- Added SudoVDA health and CCD source checks for the setup wizard.
+- Added a copyable diagnostics summary with no device identifiers, network addresses or raw log messages.
+- Added regression coverage for setup readiness, display independence, diagnostics and icon packaging.
+
+## v3.3.0
+
+- Added the four-step setup wizard for Apollo and SudoVDA, USB tethering, Artemis pairing and display extension.
+- Added one-click display extension with verification and a 15-second keep or revert confirmation.
+- Published a machine-wide Inno Setup installer alongside the portable ZIP and SHA-256 checksums.
+- Moved dependency downloads to a per-user cache and added restricted staging with SHA-256 reverification for the elevated Apollo installer.
+
+## v3.2.0
+
+- Renamed Android USB Display to TetherDisplay and kept compatible settings and backups from previous installations.
+- Bundled SHA-256 pins for Apollo v0.4.6 and Artemis v20.2.6. ADB remained optional.
+- Hardened adapter backup and restore, ADB device selection and release artifact verification.
+
+## v3.1.1
+
+- Published a ZIP that keeps the Windows executable and companion scripts together.
+- Added stateful installation and rollback for the selected USB adapter and saved Apollo and Windows settings.
+- Separated physical monitors from Apollo virtual display sessions and improved serial-pinned ADB selection and watchdog retries.
+
+## v3.1.0
+
+- Made Safe Mode the default and kept ADB automation opt-in.
+- Added Fast Connect, English and Turkish UI, a 40 °C thermal alert, and a revert action.
+- Added security documentation and Windows build verification in CI.
+
+## v3.0.0
+
+- Introduced the native WPF desktop app and system tray controls.
+- Added Apollo virtual screen teardown on disconnect.

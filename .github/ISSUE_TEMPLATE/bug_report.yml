@@ -1,0 +1,57 @@
+name: "Bug report"
+description: "Report a reproducible TetherDisplay problem."
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        GitHub issues are public. Omit IP addresses, account and host names, device serials, user paths, PINs, and unredacted logs.
+  - type: input
+    id: version
+    attributes:
+      label: TetherDisplay version
+      description: "Include whether you used the installer, ZIP or source build."
+      placeholder: "v3.3.0, Windows installer"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Windows and Android versions
+      description: "The public phone or tablet model name is helpful. Omit device identifiers."
+      placeholder: "Windows 11 24H2, Android 15, Samsung Galaxy tablet"
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where the problem occurs
+      options:
+        - "Install or repair Apollo and SudoVDA"
+        - "USB cable or tethering"
+        - "Artemis pairing or streaming"
+        - "Extend, keep or revert display layout"
+        - "Reconnect or disconnect"
+        - "Something else"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: "Mention whether Full Auto (ADB) was enabled and whether the problem happens every time."
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result
+      description: "Describe what you expected, what happened, and any short error message after removing private details."
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: PII-free diagnostics
+      description: "Paste the output from Copy Diagnostics if available, after checking it for private details."
+      render: text

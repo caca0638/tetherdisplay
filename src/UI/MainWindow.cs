@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
@@ -106,6 +107,7 @@ namespace TetherDisplay.UI
         private Button _repairBtn;
         private Button _revertBtn;
         private TextBlock _logTitleText;
+        private Button _copyDiagBtn;
         private Button _exitLink;
         private TextBox _logBox;
 
@@ -146,6 +148,27 @@ namespace TetherDisplay.UI
             Background = BgCanvas;
             ResizeMode = ResizeMode.CanMinimize;
             FontFamily = new FontFamily("Segoe UI");
+
+            try
+            {
+                string asmLocation = Assembly.GetExecutingAssembly().Location;
+                if (!string.IsNullOrEmpty(asmLocation) && File.Exists(asmLocation))
+                {
+                    using (var appIcon = System.Drawing.Icon.ExtractAssociatedIcon(asmLocation))
+                    {
+                        if (appIcon != null)
+                        {
+                            var bmpSrc = Imaging.CreateBitmapSourceFromHIcon(
+                                appIcon.Handle,
+                                Int32Rect.Empty,
+                                System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+                            bmpSrc.Freeze();
+                            Icon = bmpSrc;
+                        }
+                    }
+                }
+            }
+            catch { }
 
             SourceInitialized += (s, e) =>
             {
@@ -294,6 +317,7 @@ namespace TetherDisplay.UI
             _repairBtn.Content = Strings.T("btn_repair");
             _revertBtn.Content = Strings.T("btn_revert");
             _logTitleText.Text = Strings.T("log_title");
+            _copyDiagBtn.Content = Strings.T("btn_copy_diag");
             _exitLink.Content = Strings.T("btn_exit");
 
             _wizardTitleText.Text = Strings.T("wiz_title");
@@ -758,12 +782,30 @@ namespace TetherDisplay.UI
             };
             var logDock = new DockPanel();
             var logHeader = new Grid { Margin = new Thickness(0, 0, 0, 4) };
-            _logTitleText = new TextBlock { Foreground = TextMuted, FontSize = 9.5, FontWeight = FontWeights.SemiBold };
+            _logTitleText = new TextBlock { Foreground = TextMuted, FontSize = 9.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
             logHeader.Children.Add(_logTitleText);
+
+            var logHeaderBtns = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _copyDiagBtn = new Button
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Foreground = AccentBlue,
+                FontSize = 9.5,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(0, 0, 8, 0),
+                Padding = new Thickness(4, 0, 4, 0)
+            };
+            _copyDiagBtn.Click += async (s, e) => await OnCopyDiagnosticsClickedAsync();
+            logHeaderBtns.Children.Add(_copyDiagBtn);
 
             _exitLink = new Button
             {
-                HorizontalAlignment = HorizontalAlignment.Right,
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 Foreground = TextMuted,
@@ -772,7 +814,8 @@ namespace TetherDisplay.UI
                 Padding = new Thickness(4, 0, 4, 0)
             };
             _exitLink.Click += (s, e) => ExitApplication();
-            logHeader.Children.Add(_exitLink);
+            logHeaderBtns.Children.Add(_exitLink);
+            logHeader.Children.Add(logHeaderBtns);
             DockPanel.SetDock(logHeader, Dock.Top);
             logDock.Children.Add(logHeader);
 
@@ -999,6 +1042,9 @@ namespace TetherDisplay.UI
 
             var android = _adb.InspectDevice(allowAdb, selectedSerial ?? _settings.SelectedDeviceSerial);
             var usbNet = NetworkManager.Inspect(android.PhoneUsbIp, android.PhoneUsbPrefixLength);
+            System.Collections.Generic.List<CcdPathSummary> ccdPaths;
+            bool hasIndependentCcd = DisplayMonitor.TryGetActiveCcdPaths(out ccdPaths) &&
+                                     DisplayMonitor.HasIndependentApolloCcdSource(ccdPaths);
 
             return new SystemSnapshot
             {
@@ -1006,6 +1052,7 @@ namespace TetherDisplay.UI
                 ApolloVirtualDisplay = apolloVirtual,
                 OtherPhysicalDisplays = otherPhysical,
                 Topology = DisplayMonitor.GetCurrentTopology(),
+                HasIndependentCcdSource = hasIndependentCcd,
                 UsbNetwork = usbNet,
                 Android = android,
                 Apollo = _apollo.Inspect()
@@ -1020,7 +1067,7 @@ namespace TetherDisplay.UI
             bool staleVda = s.IsStaleVirtualDisplay;
             bool canStop = active || staleVda;
             bool adbOn = _settings.AutoAdbEnabled;
-            bool hasWarning = staleVda || s.IsSubnetMismatch || (s.UsbNetwork.Found && s.UsbNetwork.IsApipa) || !s.Apollo.Running || !s.Apollo.InstantDisconnectConfigured;
+            bool hasWarning = staleVda || s.IsSubnetMismatch || (s.UsbNetwork.Found && s.UsbNetwork.IsApipa) || !s.Apollo.Running || !s.Apollo.InstantDisconnectConfigured || !s.Apollo.SudoVdaHealthy;
 
             // Header pill
             if (active)
@@ -1219,6 +1266,10 @@ namespace TetherDisplay.UI
             {
                 ShowAlert(Strings.T("alert_instant_off"), Strings.T("alert_apply_btn"), async () => await RunInstallOrRevertAsync(false));
             }
+            else if (!s.Apollo.SudoVdaHealthy)
+            {
+                ShowAlert(Strings.T("alert_sudovda_missing"), Strings.T("alert_apply_btn"), async () => await RunInstallOrRevertAsync(false));
+            }
             else if (adbOn && s.Android.SelectionRequired)
             {
                 ShowAlert(Strings.T("alert_multi_adb"), Strings.T("alert_hide_btn"), HideAlert);
@@ -1255,7 +1306,7 @@ namespace TetherDisplay.UI
         private void RenderWizard(SystemSnapshot s)
         {
             if (s == null) return;
-            bool step1Ok = s.Apollo != null && s.Apollo.Installed && s.Apollo.Running && s.Apollo.InstantDisconnectConfigured;
+            bool step1Ok = ApolloController.IsStep1Ready(s.Apollo);
             bool step2Ok = s.UsbNetwork != null && s.UsbNetwork.Found && !s.UsbNetwork.IsApipa &&
                            !s.UsbNetwork.MultipleAdaptersDetected && !string.IsNullOrEmpty(s.UsbNetwork.IpAddress);
             bool step3Ok = s.IsAndroidSessionActive;
@@ -1263,7 +1314,7 @@ namespace TetherDisplay.UI
             if (s.PrimaryDisplay != null) allPhysDisplays.Add(s.PrimaryDisplay);
             if (s.ApolloVirtualDisplay != null) allPhysDisplays.Add(s.ApolloVirtualDisplay);
             if (s.OtherPhysicalDisplays != null) allPhysDisplays.AddRange(s.OtherPhysicalDisplays);
-            bool step4Ok = step3Ok && s.IsApolloExtended && DisplayMonitor.IsApolloIndependentOfAllPhysical(allPhysDisplays);
+            bool step4Ok = step3Ok && s.IsApolloExtended && DisplayMonitor.IsApolloIndependentOfAllPhysical(allPhysDisplays) && s.HasIndependentCcdSource;
             bool allOk = step1Ok && step2Ok && step3Ok && step4Ok;
 
             bool[] done = { step1Ok, step2Ok, step3Ok, step4Ok };
@@ -1300,7 +1351,18 @@ namespace TetherDisplay.UI
 
             if (activeIdx == 0)
             {
-                _wizardStepText.Text = Strings.T("wiz_step1_msg");
+                bool onlyVdaIssue = s.Apollo != null && s.Apollo.Installed && s.Apollo.Running &&
+                                    s.Apollo.InstantDisconnectConfigured && !s.Apollo.SudoVdaHealthy;
+                if (onlyVdaIssue)
+                {
+                    _wizardStepText.Text = s.Apollo.SudoVdaPresent
+                        ? Strings.F("wiz_step1_vda_msg", s.Apollo.SudoVdaErrorCode)
+                        : Strings.T("wiz_step1_vda_missing");
+                }
+                else
+                {
+                    _wizardStepText.Text = Strings.T("wiz_step1_msg");
+                }
                 _wizRepairBtn.Visibility = Visibility.Visible;
             }
             else if (activeIdx == 1)
@@ -1336,6 +1398,43 @@ namespace TetherDisplay.UI
                  _wizExtendBtn.Visibility == Visibility.Visible ||
                  _wizScaleBtn.Visibility == Visibility.Visible)
                 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private async Task OnCopyDiagnosticsClickedAsync()
+        {
+            _copyDiagBtn.IsEnabled = false;
+            try
+            {
+                var cachedSnap = _lastSnapshot;
+                bool allowAdb = _settings.AutoAdbEnabled;
+                string selectedSerial = _settings.SelectedDeviceSerial;
+
+                string report = await Task.Run(() =>
+                {
+                    var snap = cachedSnap ?? CaptureSnapshot(allowAdb, selectedSerial);
+                    string lastStatus;
+                    string[] lastFailed;
+                    ApolloController.ReadLastReportSummaryFields(out lastStatus, out lastFailed);
+                    return ApolloController.BuildSafeDiagnosticsReport(
+                        snap,
+                        ApolloController.AppVersion,
+                        Environment.OSVersion.VersionString,
+                        lastStatus,
+                        lastFailed,
+                        _apollo.IsManifestPresent());
+                });
+
+                Clipboard.SetText(report);
+                AppendLog(Strings.T("log_diag_copied"));
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[WARN] Clipboard error: " + ex.Message);
+            }
+            finally
+            {
+                _copyDiagBtn.IsEnabled = true;
+            }
         }
 
         private void CopyCurrentUsbIp()

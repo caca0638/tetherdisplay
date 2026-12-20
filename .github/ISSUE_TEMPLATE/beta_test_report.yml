@@ -1,0 +1,61 @@
+name: "Stage 2 beta test report"
+description: "Record whether a first-time user reached an extended USB display in five minutes."
+title: "[Beta] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a clean setup or note that Apollo or Artemis was already installed. Start timing when you open the TetherDisplay installer. Stop when you can move a Windows window onto the Android screen.
+
+        Use a USB data cable. Leave Full Auto (ADB) off for the first attempt and let the tester follow the wizard without coaching. Record the first blocked step even if you finish later.
+  - type: input
+    id: version
+    attributes:
+      label: TetherDisplay version
+      placeholder: "v3.3.0"
+    validations:
+      required: true
+  - type: input
+    id: device_family
+    attributes:
+      label: Android device family and OS version
+      description: "Use a public model name and Android version. Omit the device name, serial number and account details."
+      placeholder: "Samsung Galaxy tablet, Android 15"
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: First USB display result
+      options:
+        - "Completed without help in five minutes or less"
+        - "Completed without help after five minutes"
+        - "Completed with help"
+        - "Could not complete"
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Steps that worked
+      description: "Check only the items you completed or verified."
+      options:
+        - label: "Installed TetherDisplay and reached Apollo and driver ready."
+        - label: "Connected the USB cable and enabled USB tethering."
+        - label: "Paired Artemis without ADB and verified a live stream."
+        - label: "Extended the display and moved a Windows window to Android."
+        - label: "Reconnected after unplugging and plugging in the USB cable."
+        - label: "Confirmed that the stream worked with Wi-Fi and mobile data off."
+  - type: textarea
+    id: experience
+    attributes:
+      label: Time and first point of friction
+      description: "Give the elapsed time, starting setup state, and the first unclear instruction or error. Include any setup help you needed."
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: PII-free diagnostics
+      description: "Paste the output from Copy Diagnostics if available. Check that it omits IP addresses, host names, serial numbers, user paths, and PINs. Omit raw logs and screenshots."
+      render: text

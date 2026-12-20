@@ -60,6 +60,97 @@ if (-not $PowerShellOnly) {
     Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::PreservesPhysicalDisplays($before, $after)) "Extend rejects a missing physical display"
     $after.Add($secondPhysical)
     Assert-Behavior ([TetherDisplay.Core.DisplayMonitor]::PreservesPhysicalDisplays($before, $after)) "Extend preserves physical displays when adding Apollo"
+
+    foreach ($case in @(
+        @{ Present = $false; Error = -1; Healthy = $false },
+        @{ Present = $false; Error = 0; Healthy = $false },
+        @{ Present = $true; Error = -1; Healthy = $false },
+        @{ Present = $true; Error = 31; Healthy = $false },
+        @{ Present = $true; Error = 0; Healthy = $true }
+    )) {
+        $evaluated = [TetherDisplay.Core.ApolloController]::EvaluateSudoVdaDevice($case.Present, $case.Error)
+        Assert-Behavior ($evaluated -eq $case.Healthy) "SudoVDA health for present=$($case.Present), error=$($case.Error)"
+    }
+    $apolloStatus = New-Object TetherDisplay.Core.ApolloStatus -Property @{
+        Installed = $true; Running = $true; InstantDisconnectConfigured = $true
+        SudoVdaPresent = $true; SudoVdaErrorCode = 0
+    }
+    Assert-Behavior ([TetherDisplay.Core.ApolloController]::IsStep1Ready($apolloStatus)) "Wizard step 1 accepts healthy Apollo and SudoVDA"
+    foreach ($property in "Installed", "Running", "InstantDisconnectConfigured", "SudoVdaPresent") {
+        $apolloStatus.$property = $false
+        Assert-Behavior (-not [TetherDisplay.Core.ApolloController]::IsStep1Ready($apolloStatus)) "Wizard step 1 requires $property"
+        $apolloStatus.$property = $true
+    }
+    foreach ($errorCode in -1, 31) {
+        $apolloStatus.SudoVdaErrorCode = $errorCode
+        Assert-Behavior (-not [TetherDisplay.Core.ApolloController]::IsStep1Ready($apolloStatus)) "Wizard step 1 rejects SudoVDA error code $errorCode"
+    }
+    $apolloStatus.SudoVdaErrorCode = 0
+
+    $physicalPath = New-Object TetherDisplay.Core.CcdPathSummary -Property @{
+        SourceAdapterLow = [uint32]10; SourceAdapterHigh = -2; SourceId = [uint32]1; IsApolloTarget = $false
+    }
+    $apolloPath = New-Object TetherDisplay.Core.CcdPathSummary -Property @{
+        SourceAdapterLow = [uint32]10; SourceAdapterHigh = -2; SourceId = [uint32]1; IsApolloTarget = $true
+    }
+    $activePaths = New-Object 'System.Collections.Generic.List[TetherDisplay.Core.CcdPathSummary]'
+    $activePaths.Add($physicalPath)
+    Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "Physical-only CCD paths cannot confirm Extend"
+    $activePaths.Clear()
+    $activePaths.Add($apolloPath)
+    Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "Apollo-only CCD paths cannot confirm Extend"
+    $activePaths.Add($physicalPath)
+    Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "Apollo cannot share a physical display's CCD source"
+    $apolloPath.SourceId = [uint32]2
+    Assert-Behavior ([TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "Distinct source IDs on one adapter confirm independence"
+    $apolloPath.SourceId = $physicalPath.SourceId
+    $apolloPath.SourceAdapterHigh = -1
+    Assert-Behavior ([TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "The high part of the adapter LUID distinguishes CCD sources"
+    $apolloPath.SourceAdapterHigh = $physicalPath.SourceAdapterHigh
+    $apolloPath.SourceAdapterLow = [uint32]11
+    Assert-Behavior ([TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "The low part of the adapter LUID distinguishes CCD sources"
+
+    $usb = New-Object TetherDisplay.Core.UsbNetworkStatus -Property @{
+        Found = $true; IpAddress = "192.168.42.99"; IPv4Mask = "255.255.255.0"
+        AdapterName = "Phone USB RNDIS"; LastError = "secret-net-err"; IsVpnActive = $true; ActiveVpnName = "CorpVPN"
+    }
+    $android = New-Object TetherDisplay.Core.AndroidDeviceStatus -Property @{
+        AdbFound = $true; Connected = $true; PhoneUsbIp = "192.168.42.129"
+        Serial = "RFCW999TEST"; AdbPath = "C:\Users\secretuser\adb.exe"
+        LastAdbError = "C:\Users\secretuser\adb-err"; IsArtemisInstalled = $true
+    }
+    $android.AvailableDevices.Add((New-Object TetherDisplay.Core.AdbDeviceEntry -Property @{
+        Serial = "RFCW999TEST"; State = "device"; Model = "SecretModel"
+    }))
+    $apolloStatus.HostName = "MySecretPC"
+    $virtual.Width = 1920
+    $virtual.Height = 1080
+    $virtual.RefreshRateHz = 60
+    $snapshot = New-Object TetherDisplay.Core.SystemSnapshot -Property @{
+        PrimaryDisplay = $primary; ApolloVirtualDisplay = $virtual
+        Topology = $extend; HasIndependentCcdSource = $true
+        UsbNetwork = $usb; Android = $android; Apollo = $apolloStatus
+    }
+    $snapshot.OtherPhysicalDisplays.Add($secondPhysical)
+    $report = [TetherDisplay.Core.ApolloController]::BuildSafeDiagnosticsReport(
+        $snapshot, "9.8.7", "Windows 11 26100", "Partial", [string[]]@("ApolloDriver", "NetworkAdapter"), $true)
+    $privateValues = @($usb.IpAddress, $android.PhoneUsbIp, $android.Serial, $apolloStatus.HostName,
+        $usb.ActiveVpnName, $usb.AdapterName, $android.AdbPath, $usb.LastError, $android.LastAdbError,
+        "secretuser", "SecretModel")
+    Assert-Behavior (-not ($privateValues | Where-Object { $report.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 })) "Diagnostics exclude all seeded private values"
+    Assert-Behavior ($report -match '(?m)^AppVersion: 9\.8\.7\r?$' -and
+        $report -match '(?m)^OS: Windows 11 26100\r?$' -and
+        $report -match '(?m)^SudoVDA: .*Present=True, ErrorCode=0, Healthy=True') "Diagnostics include application, OS and SudoVDA health"
+    Assert-Behavior ($report -match '(?m)^Display: .*Topology=Extend.*1920x1080.*PhysicalDisplays=2' -and
+        $report -match '(?m)^USB: Found=True, MultipleAdapters=False' -and
+        $report -match '(?m)^ADB: Found=True, Connected=True, SelectionRequired=False, DeviceCount=1') "Diagnostics include display, USB and ADB summaries"
+    Assert-Behavior ($report -match '(?m)^ManifestPresent: True\r?$' -and
+        $report -match '(?m)^LastInstallReport: Status=Partial, FailedSteps=ApolloDriver,NetworkAdapter\r?$') "Diagnostics retain manifest and named install-step results"
+    $privateStep = "MySecretPC-RFCW999TEST"
+    $reportWithUnknownStep = [TetherDisplay.Core.ApolloController]::BuildSafeDiagnosticsReport(
+        $snapshot, "9.8.7", "Windows 11 26100", "Partial", [string[]]@("ApolloDriver", $privateStep), $true)
+    Assert-Behavior ($reportWithUnknownStep.IndexOf($privateStep, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and
+        $reportWithUnknownStep -match '(?m)^LastInstallReport: Status=Partial, FailedSteps=ApolloDriver,Unknown\r?$') "Diagnostics replace unknown private step names with Unknown"
 }
 
 # These test commands shadow network cmdlets. The restore test never touches an adapter.
@@ -128,6 +219,25 @@ Assert-Behavior (Test-Path -LiteralPath $iss -PathType Leaf) "The Inno Setup def
 $installerDefinition = Get-Content -LiteralPath $iss -Raw
 Assert-Behavior ($installerDefinition -match '(?m)^DefaultDirName=\{autopf\}\\TetherDisplay\r?$' -and
     $installerDefinition -match '(?m)^PrivilegesRequired=admin\r?$') "TetherDisplay installs under Program Files with administrator privileges"
+Assert-Behavior ($installerDefinition -match '(?m)^SetupIconFile=\.\.\\assets\\TetherDisplay\.ico\r?$') "The installer uses the shared TetherDisplay icon"
+$iconBytes = [IO.File]::ReadAllBytes((Join-Path $root "assets\TetherDisplay.ico"))
+Assert-Behavior ($iconBytes.Length -ge 6 -and [BitConverter]::ToString($iconBytes, 0, 4) -eq "00-00-01-00") "The application icon has a valid ICO header"
+$iconCount = [BitConverter]::ToUInt16($iconBytes, 4)
+Assert-Behavior ($iconCount -ge 3 -and $iconBytes.Length -ge (6 + 16 * $iconCount)) "The ICO directory contains at least three frames"
+$iconSizes = for ($index = 0; $index -lt $iconCount; $index++) {
+    $entry = 6 + 16 * $index
+    $width = if ($iconBytes[$entry]) { [int]$iconBytes[$entry] } else { 256 }
+    $height = if ($iconBytes[$entry + 1]) { [int]$iconBytes[$entry + 1] } else { 256 }
+    $length = [BitConverter]::ToUInt32($iconBytes, $entry + 8)
+    $offset = [BitConverter]::ToUInt32($iconBytes, $entry + 12)
+    if ($width -ne $height -or $length -lt 24 -or $offset -lt (6 + 16 * $iconCount) -or
+        ([long]$offset + $length) -gt $iconBytes.Length -or
+        [BitConverter]::ToString($iconBytes, [int]$offset, 8) -ne "89-50-4E-47-0D-0A-1A-0A") {
+        throw "Invalid PNG icon frame at index $index"
+    }
+    $width
+}
+Assert-Behavior (($iconSizes | Sort-Object -Unique) -join "," -eq "16,32,48,256") "The ICO includes PNG frames at 16, 32, 48 and 256 pixels"
 $apolloPin = Get-DependencyPin "Apollo"
 $artemisPin = Get-DependencyPin "Artemis"
 Assert-Behavior ($apolloPin -and $apolloPin.Url -like "https://*" -and $artemisPin -and $artemisPin.Url -like "https://*") "Shipped dependency-hashes.json pins Apollo and Artemis over HTTPS"
