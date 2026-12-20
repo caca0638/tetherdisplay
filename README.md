@@ -1,9 +1,11 @@
-# Android USB Display
+# TetherDisplay
 
 > 🇹🇷 **Türkçe dokümantasyon:** [README.tr.md](README.tr.md)  
 > 🔒 **Security, Offline Runtime & SHA-256 Verification:** [SECURITY.md](SECURITY.md)
 
-Turn an **Android phone or tablet (Android 5.0 – 17+)** into a wired USB second monitor for Windows 10/11 — **100% offline at runtime**, **up to 120 Hz** and **up to 150 Mbps** *(upper limits depending on your device's display panel, USB link, GPU encoder, and Artemis settings)*, with **AMOLED burn-in safeguards** and **stateful install/revert**.
+Turn any **Android phone or tablet (Android 5.0 – 17+)** into a wired USB second monitor for Windows 10/11 — **100% offline at runtime**, **up to 120 Hz** and **up to 150 Mbps** *(upper limits depending on your device's display panel, USB link, GPU encoder, and Artemis settings)*, with **AMOLED burn-in safeguards** and **stateful install/revert**.
+
+*(Formerly **Android USB Display** — existing settings and backups under `AndroidUsbDisplay` are detected and migrated automatically.)*
 
 Built as a lightweight native **C# WPF Desktop & System Tray app (~140 KB)** on top of the open-source **Apollo (SudoMaker Virtual Display)** + **Artemis** streaming engine.
 
@@ -12,7 +14,7 @@ Built as a lightweight native **C# WPF Desktop & System Tray app (~140 KB)** on 
 ## Key Features
 
 * **Native Windows 11 Dark-Glass App + System Tray:** Zero Electron bloat, zero runtime installers, bilingual **EN / TR** UI (auto-detects OS language + instant toggle).
-* **100% Offline at Runtime:** Zero external URLs, zero cloud calls, zero telemetry in `AndroidUsbDisplay.exe`. Works over a USB cable even with both PC and Android in Airplane Mode.
+* **100% Offline at Runtime:** Zero external URLs, zero cloud calls, zero telemetry in `TetherDisplay.exe`. Works over a USB cable even with both PC and Android in Airplane Mode.
 * **Safe Mode by Default (Zero ADB) + Opt-In ADB Automation:**
   * **Safe Mode (Default):** Never launches `adb.exe` or touches your phone screen. Manages PC-side USB adapter health, Apollo virtual display status, and Windows AMOLED settings while you open Artemis manually.
   * **Full Auto Mode (Opt-In):** Pins your target phone by ADB serial (`-s <serial>`) and requires explicit selection when multiple devices (e.g., phone + Android emulator) are attached. Matches Apollo's configured host and virtual display profile, asks you to pick manually if Artemis labels are ambiguous, caches the verified target (device, IP, host, and profile in the CLI via `LastSyncedTarget`; IP in the app via `LastSyncedIp`) only after confirming an active virtual display session, and uses controlled retry backoff in Watchdog mode.
@@ -26,8 +28,8 @@ Built as a lightweight native **C# WPF Desktop & System Tray app (~140 KB)** on 
 ## Quick Start
 
 ### 1. Download Release ZIP or Build from Source
-* Download **`AndroidUsbDisplay-win-x64.zip`** and **`SHA256SUMS.txt`** from **[GitHub Releases](https://github.com/caca0638/android-usb-display/releases)**, extract the full archive into a folder *(keep `scripts/` alongside `AndroidUsbDisplay.exe`)*, and launch **`AndroidUsbDisplay.exe`**, **OR**
-* Clone this repository and double-click **`Start-AndroidUsbDisplay.bat`** — it compiles `AndroidUsbDisplay.exe` locally with Windows' built-in C# compiler (`csc.exe`, zero SDK required).
+* Download **`TetherDisplay-win-x64.zip`** and **`SHA256SUMS.txt`** from **[GitHub Releases](https://github.com/caca0638/tetherdisplay/releases)**, extract the full archive into a folder *(keep `scripts/` alongside `TetherDisplay.exe`)*, and launch **`TetherDisplay.exe`**, **OR**
+* Clone this repository and double-click **`Start-TetherDisplay.bat`** — it compiles `TetherDisplay.exe` locally with Windows' built-in C# compiler (`csc.exe`, zero SDK required).
 
 ### 2. One-Time Setup & Optimization
 1. Connect your Android device with a data-capable USB cable and enable **USB Tethering** *(no Wi-Fi Hotspot needed; works with mobile data off)*.
@@ -67,9 +69,9 @@ Achievable refresh rate (`60` / `90` / up to `120 Hz`) and bitrate (up to `150 M
 ## Project Structure
 
 ```text
-android-usb-display/
+tetherdisplay/
 ├── .github/workflows/build.yml   # GitHub Actions CI, clean ZIP layout test & SHA256SUMS.txt
-├── Start-AndroidUsbDisplay.bat   # Auto-build (if needed) and launch silently
+├── Start-TetherDisplay.bat       # Auto-build (if needed) and launch silently
 ├── build.ps1                     # Zero-SDK C# build + -Package ZIP packager
 ├── src/
 │   ├── Program.cs                # Single-instance Mutex, DPI, --minimized, --verify-layout

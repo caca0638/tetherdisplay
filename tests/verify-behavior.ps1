@@ -31,8 +31,8 @@ $adapter = [PSCustomObject]@{ Name = "Renamed"; InterfaceGuid = "fixture-guid"; 
 $record = [PSCustomObject]@{ Name = "Original"; InterfaceGuid = "fixture-guid" }
 Assert-Behavior (Test-RecordedAdapter $adapter $record) "An adapter rename preserves GUID matching"
 Assert-Behavior (-not (Test-RecordedAdapter $adapter ([PSCustomObject]@{ Name = "Renamed"; InterfaceGuid = "other-guid" }))) "A matching name cannot override a different GUID"
-Assert-Behavior ([AndroidUsbDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.254.0", "192.0.3.6", 23)) "Subnet selection supports a /23 across different third octets"
-Assert-Behavior (-not [AndroidUsbDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.255.0", "192.0.2.130", 25)) "Subnet selection rejects addresses outside the phone's /25"
+Assert-Behavior ([TetherDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.254.0", "192.0.3.6", 23)) "Subnet selection supports a /23 across different third octets"
+Assert-Behavior (-not [TetherDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.255.0", "192.0.2.130", 25)) "Subnet selection rejects addresses outside the phone's /25"
 
 # These test commands shadow network cmdlets. The restore test never touches an adapter.
 $changes = New-Object 'System.Collections.Generic.List[string]'
@@ -74,15 +74,15 @@ $hostXml = "<hierarchy><node resource-id='com.limelight.noir:id/grid_text' text=
 $psHit = Find-HostCardPoint ([xml]$hostXml) "Studio"
 $ambiguous = $false
 $hosts = $null
-$csHit = [AndroidUsbDisplay.Core.AdbClient]::FindHostCardTapPoint([xml]$hostXml, "Studio", [ref]$ambiguous, [ref]$hosts)
+$csHit = [TetherDisplay.Core.AdbClient]::FindHostCardTapPoint([xml]$hostXml, "Studio", [ref]$ambiguous, [ref]$hosts)
 Assert-Behavior (-not $psHit.Point -and $psHit.IsAmbiguous -and -not $csHit -and $ambiguous) "Both connectors require a unique exact host"
 $psHit = Find-HostCardPoint ([xml]$hostXml) "Studio Backup"
-$csHit = [AndroidUsbDisplay.Core.AdbClient]::FindHostCardTapPoint([xml]$hostXml, "Studio Backup", [ref]$ambiguous, [ref]$hosts)
+$csHit = [TetherDisplay.Core.AdbClient]::FindHostCardTapPoint([xml]$hostXml, "Studio Backup", [ref]$ambiguous, [ref]$hosts)
 Assert-Behavior ($psHit.Point[0] -eq 10 -and $csHit[0] -eq 10 -and -not $ambiguous) "Both connectors accept a single exact host"
 
 $profileXml = "<hierarchy><node text='Virtual' bounds='[0,0][20,20]'/><node content-desc='Virtual' bounds='[20,20][40,40]'/></hierarchy>"
 $psProfile = Find-AppProfilePoint ([xml]$profileXml) "Virtual"
-$csProfile = [AndroidUsbDisplay.Core.AdbClient]::FindAppProfileTapPoint([xml]$profileXml, "Virtual", [ref]$ambiguous)
+$csProfile = [TetherDisplay.Core.AdbClient]::FindAppProfileTapPoint([xml]$profileXml, "Virtual", [ref]$ambiguous)
 Assert-Behavior (-not $psProfile.Point -and $psProfile.IsAmbiguous -and -not $csProfile -and $ambiguous) "Duplicate profile labels require manual selection in both connectors"
 
 . (Join-Path $root "scripts\dependencies.ps1")
@@ -110,10 +110,10 @@ try {
     [IO.File]::WriteAllText($manifestPath, ($pin | ConvertTo-Json -Depth 3))
     $psAdb = Get-VerifiedPlatformTools -Install
     $verificationError = ""
-    $csAdb = [AndroidUsbDisplay.Core.AdbClient]::FindVerifiedManagedAdb($rootDir, [ref]$verificationError)
+    $csAdb = [TetherDisplay.Core.AdbClient]::FindVerifiedManagedAdb($rootDir, [ref]$verificationError)
     Assert-Behavior ($psAdb -eq $csAdb -and -not $verificationError) "Both connectors accept equivalent Windows-style ZIP paths"
     [IO.File]::AppendAllText((Join-Path $adbDir "AdbWinApi.dll"), "changed")
-    $csAdb = [AndroidUsbDisplay.Core.AdbClient]::FindVerifiedManagedAdb($rootDir, [ref]$verificationError)
+    $csAdb = [TetherDisplay.Core.AdbClient]::FindVerifiedManagedAdb($rootDir, [ref]$verificationError)
     Assert-Behavior (-not $csAdb -and $verificationError) "WPF rejects a changed managed ADB DLL"
 } finally {
     $fixtures = @($requiredFiles | ForEach-Object { Join-Path $adbDir $_ }) + @($archivePath, $manifestPath)
@@ -129,12 +129,12 @@ $reportPath = Join-Path ([IO.Path]::GetTempPath()) ("aud-report-" + [guid]::NewG
 try {
     $startUtc = [DateTime]::UtcNow
     $ok = $false
-    [void][AndroidUsbDisplay.Core.ApolloController]::ReadLastReport($reportPath, $startUtc, 0, $true, "run-1", [ref]$ok)
+    [void][TetherDisplay.Core.ApolloController]::ReadLastReport($reportPath, $startUtc, 0, $true, "run-1", [ref]$ok)
     Assert-Behavior (-not $ok) "Exit zero without a report is insufficient"
     [IO.File]::WriteAllText($reportPath, '{"RunId":"run-1","Mode":"Revert","Status":"Succeeded","FailedSteps":[]}')
-    [void][AndroidUsbDisplay.Core.ApolloController]::ReadLastReport($reportPath, $startUtc, 0, $true, "run-2", [ref]$ok)
+    [void][TetherDisplay.Core.ApolloController]::ReadLastReport($reportPath, $startUtc, 0, $true, "run-2", [ref]$ok)
     Assert-Behavior (-not $ok) "A report from another operation is rejected"
-    [void][AndroidUsbDisplay.Core.ApolloController]::ReadLastReport($reportPath, $startUtc, 0, $true, "run-1", [ref]$ok)
+    [void][TetherDisplay.Core.ApolloController]::ReadLastReport($reportPath, $startUtc, 0, $true, "run-1", [ref]$ok)
     Assert-Behavior $ok "A matching structured report authorizes the user phase"
 } finally {
     if ([IO.File]::Exists($reportPath)) { [IO.File]::Delete($reportPath) }

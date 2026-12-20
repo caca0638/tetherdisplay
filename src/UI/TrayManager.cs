@@ -3,9 +3,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using AndroidUsbDisplay.Core;
+using TetherDisplay.Core;
 
-namespace AndroidUsbDisplay.UI
+namespace TetherDisplay.UI
 {
     public sealed class TrayManager : IDisposable
     {
@@ -67,7 +67,7 @@ namespace AndroidUsbDisplay.UI
             _notifyIcon = new NotifyIcon
             {
                 Icon = _currentIcon,
-                Text = "Android USB Display",
+                Text = "TetherDisplay",
                 ContextMenuStrip = menu,
                 Visible = true
             };
@@ -118,7 +118,7 @@ namespace AndroidUsbDisplay.UI
                 if (oldIcon != null) oldIcon.Dispose();
             }
 
-            string safeTip = (tooltipText ?? "Android USB Display");
+            string safeTip = (tooltipText ?? "TetherDisplay");
             if (safeTip.Length > 63) safeTip = safeTip.Substring(0, 63);
             _notifyIcon.Text = safeTip;
         }

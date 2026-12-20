@@ -7,7 +7,7 @@ using System.ServiceProcess;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
-namespace AndroidUsbDisplay.Core
+namespace TetherDisplay.Core
 {
     public sealed class ApolloController
     {
@@ -15,7 +15,7 @@ namespace AndroidUsbDisplay.Core
         private const string ApolloConfigDir = @"C:\Program Files\Apollo\config";
         private static readonly string LastReportPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "AndroidUsbDisplay",
+            "TetherDisplay",
             "last-run-report.json");
 
         public ApolloController(string rootDir)
@@ -72,7 +72,7 @@ namespace AndroidUsbDisplay.Core
                 }
             }
             catch { }
-            return "Android USB Monitor";
+            return "TetherDisplay";
         }
 
         public bool IsApolloSessionLogActive()
@@ -216,7 +216,7 @@ namespace AndroidUsbDisplay.Core
 
             string userBackupPath = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "AndroidUsbDisplay",
+                "TetherDisplay",
                 "user-backup.json");
 
             string runId = Guid.NewGuid().ToString("N");

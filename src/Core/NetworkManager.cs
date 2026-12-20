@@ -5,7 +5,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
 
-namespace AndroidUsbDisplay.Core
+namespace TetherDisplay.Core
 {
     public static class NetworkManager
     {

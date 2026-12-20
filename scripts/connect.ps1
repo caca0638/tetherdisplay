@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Android USB Display - Universal Connector, Self-Healer & Watchdog (Android 5.0 - 17+)
+    TetherDisplay - Universal Connector, Self-Healer & Watchdog (Android 5.0 - 17+)
 .DESCRIPTION
-    Follows the same safety and automation rules as the desktop app (AndroidUsbDisplay.exe):
+    Follows the same safety and automation rules as the desktop app (TetherDisplay.exe):
       1) Safe Mode by default: ADB commands only run if -AutoAdb is specified or
-         AutoAdbEnabled=true is saved in %LOCALAPPDATA%\AndroidUsbDisplay\settings.ini.
+         AutoAdbEnabled=true is saved in %LOCALAPPDATA%\TetherDisplay\settings.ini.
       2) Pins the target Android device by serial (-s <serial>). If multiple devices
          (e.g., phone + emulator) are connected, requires explicit selection via -Serial
          or interactive prompt.
@@ -33,8 +33,9 @@ $rootDir   = Split-Path -Parent $scriptDir
 $dlDir     = Join-Path $rootDir "downloads"
 . (Join-Path $scriptDir "dependencies.ps1")
 
-$settingsDir  = Join-Path $env:LOCALAPPDATA "AndroidUsbDisplay"
-$settingsPath = Join-Path $settingsDir "settings.ini"
+$settingsDir        = Join-Path $env:LOCALAPPDATA "TetherDisplay"
+$settingsPath       = Join-Path $settingsDir "settings.ini"
+$legacySettingsPath = Join-Path (Join-Path $env:LOCALAPPDATA "AndroidUsbDisplay") "settings.ini"
 
 function Read-AppSettings {
     $cfg = @{
@@ -42,8 +43,9 @@ function Read-AppSettings {
         SelectedDeviceSerial = ""
         LastSyncedTarget     = ""
     }
-    if (Test-Path $settingsPath) {
-        foreach ($line in Get-Content $settingsPath -ErrorAction SilentlyContinue) {
+    $readPath = if (Test-Path $settingsPath) { $settingsPath } elseif (Test-Path $legacySettingsPath) { $legacySettingsPath } else { $null }
+    if ($readPath) {
+        foreach ($line in Get-Content $readPath -ErrorAction SilentlyContinue) {
             $t = $line.Trim()
             if (-not $t -or $t.StartsWith("#")) { continue }
             $idx = $t.IndexOf("=")
@@ -274,7 +276,7 @@ function Resolve-TargetAdbDevice {
 
 function Get-ApolloHostInfo {
     $hostName = $env:COMPUTERNAME
-    $profileName = "Android USB Display"
+    $profileName = "TetherDisplay"
     $confPath = "C:\Program Files\Apollo\config\sunshine.conf"
     $appsPath = "C:\Program Files\Apollo\config\apps.json"
 
@@ -495,7 +497,7 @@ function Connect-Once {
     $adb = $null
 
     Write-Host "============================================================" -ForegroundColor Cyan
-    Write-Host "  Android USB Display - Universal Connector" -ForegroundColor White
+    Write-Host "  TetherDisplay - Universal Connector" -ForegroundColor White
     Write-Host "  Mode: $(if ($allowAdb) { 'ADB Auto-Connect (Opt-In)' } else { 'Safe Mode (No ADB - default)' })" -ForegroundColor Gray
     Write-Host "============================================================" -ForegroundColor Cyan
 

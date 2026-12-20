@@ -12,7 +12,7 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Xml;
 
-namespace AndroidUsbDisplay.Core
+namespace TetherDisplay.Core
 {
     public sealed class AdbClient
     {

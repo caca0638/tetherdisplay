@@ -1,9 +1,11 @@
-# Android USB Display (Türkçe Rehber)
+# TetherDisplay (Türkçe Rehber)
 
 > 🇬🇧 **English documentation:** [README.md](README.md)  
 > 🔒 **Güvenlik, Çevrimdışı Çalışma & SHA-256 Doğrulama:** [SECURITY.md](SECURITY.md)
 
 **Android telefon veya tabletinizi (Android 5.0 – 17+)** Windows 10/11 bilgisayarınız için yalnızca USB kablosu üzerinden çalışan, **çalışma zamanında %100 çevrimdışı**, uygun donanım ve ayarlarla **120 Hz'e ve 150 Mbps'e kadar** destekleyen, **AMOLED ekran korumalı** ve **durum kayıtlı kurulum/geri alma** özellikli ikinci monitöre dönüştüren native Windows uygulaması.
+
+*(Önceki adı **Android USB Display** — mevcut `AndroidUsbDisplay` ayar ve yedekleri otomatik olarak okunur.)*
 
 Görüntü motoru olarak açık kaynak **Apollo (SudoMaker Virtual Display)** + **Artemis** altyapısını kullanır; üstüne sıfır siyah terminal penceresiyle çalışan, **~140 KB** boyutunda native **C# WPF Masaüstü & Sistem Tepsisi (Tray)** uygulamasını ekler.
 
@@ -12,7 +14,7 @@ Görüntü motoru olarak açık kaynak **Apollo (SudoMaker Virtual Display)** + 
 ## Öne Çıkan Özellikler
 
 * **Native Windows 11 Dark-Glass Uygulama + Sistem Tepsisi:** Sıfır Electron şişkinliği, sıfır ek çalışma zamanı kurulumu, anlık **TR | EN** dil geçişi.
-* **Çalışma Zamanında %100 Çevrimdışı:** `AndroidUsbDisplay.exe` içinde harici URL, bulut veya telemetri çağrısı yoktur. Hem PC hem telefon Uçak Modundayken kablo üzerinden çalışır.
+* **Çalışma Zamanında %100 Çevrimdışı:** `TetherDisplay.exe` içinde harici URL, bulut veya telemetri çağrısı yoktur. Hem PC hem telefon Uçak Modundayken kablo üzerinden çalışır.
 * **Varsayılan Güvenli Mod (Sıfır ADB) + İsteğe Bağlı ADB Otomasyonu:**
   * **Güvenli Mod (Varsayılan):** `adb.exe` hiç başlatılmaz, telefon ekranına dokunulmaz. PC tarafındaki USB adaptör, Apollo sanal ekran ve Windows AMOLED ayarlarını yönetirken Artemis'i elle açarsınız.
   * **Tam Otomatik Mod (İsteğe Bağlı):** Hedef telefonu ADB seri numarasıyla (`-s <serial>`) sabitler; birden fazla cihaz (ör. telefon + Android emülatör) bağlıysa açık seçim ister. Apollo'daki kayıtlı host ve sanal ekran profilini eşleştirir; Artemis kartları belirsizse kör tıklamak yerine neyi seçmeniz gerektiğini gösterir, doğrulanmış oturum hedefini yalnızca gerçek oturum doğrulandıktan sonra kaydeder (CLI'da `LastSyncedTarget` ile cihaz/IP/host/profil; uygulamada `LastSyncedIp`) ve Watchdog hatalarından sonra kontrollü bekleme ile yeniden dener.
@@ -26,8 +28,8 @@ Görüntü motoru olarak açık kaynak **Apollo (SudoMaker Virtual Display)** + 
 ## Hızlı Başlangıç
 
 1. **Release ZIP Paketini İndirin veya Kaynaktan Derleyin:**
-   * **[GitHub Releases](https://github.com/caca0638/android-usb-display/releases)** sayfasından **`AndroidUsbDisplay-win-x64.zip`** ve **`SHA256SUMS.txt`** dosyalarını indirin, ZIP arşivinin tamamını bir klasöre çıkarın *(`scripts/` klasörü `AndroidUsbDisplay.exe` yanında kalmalıdır)* ve **`AndroidUsbDisplay.exe`** dosyasını çalıştırın, **VEYA**
-   * Repoyu klonlayıp **`Start-AndroidUsbDisplay.bat`** dosyasına çift tıklayın (Windows'un yerleşik `csc.exe` derleyicisiyle kaynaktan derler).
+   * **[GitHub Releases](https://github.com/caca0638/tetherdisplay/releases)** sayfasından **`TetherDisplay-win-x64.zip`** ve **`SHA256SUMS.txt`** dosyalarını indirin, ZIP arşivinin tamamını bir klasöre çıkarın *(`scripts/` klasörü `TetherDisplay.exe` yanında kalmalıdır)* ve **`TetherDisplay.exe`** dosyasını çalıştırın, **VEYA**
+   * Repoyu klonlayıp **`Start-TetherDisplay.bat`** dosyasına çift tıklayın (Windows'un yerleşik `csc.exe` derleyicisiyle kaynaktan derler).
 2. **Tek Seferlik Kurulum & Stabilite Onarımı:**
    * Android cihazınızı veri destekli USB kablosuyla bağlayıp **USB İnternet Paylaşımı (USB Tethering)** açın *(Wi-Fi Hotspot gerekmez; mobil veri kapalıyken de çalışır)*.
    * **Apollo**, **Artemis (`minSdk 21`)** ve Google **ADB** bileşenlerini ayrı olarak kurun — veya SHA-256 doğrulamalı yönetilen indirme/önbellek için uygulama yanına güvenilir bir `dependency-hashes.json` dosyası ekleyin *(detaylar: [SECURITY.md](SECURITY.md) — doğrulanmamış dosyalar otomatik indirilmez veya kurulmaz)*.

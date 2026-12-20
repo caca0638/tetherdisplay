@@ -5,14 +5,14 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
-using AndroidUsbDisplay.UI;
+using TetherDisplay.UI;
 
-namespace AndroidUsbDisplay
+namespace TetherDisplay
 {
     public static class Program
     {
-        private const string MutexName = @"Local\AndroidUsbDisplay_SingleInstance_v3";
-        private const string ShowEventName = @"Local\AndroidUsbDisplay_ShowEvent_v3";
+        private const string MutexName = @"Local\TetherDisplay_SingleInstance_v3";
+        private const string ShowEventName = @"Local\TetherDisplay_ShowEvent_v3";
 
         [DllImport("shcore.dll")]
         private static extern int SetProcessDpiAwareness(int awareness);
@@ -28,7 +28,7 @@ namespace AndroidUsbDisplay
             // Headless layout self-check for release ZIP verification in CI & local tests
             if (args != null && args.Any(a => string.Equals(a, "--verify-layout", StringComparison.OrdinalIgnoreCase)))
             {
-                var apollo = new AndroidUsbDisplay.Core.ApolloController(rootDir);
+                var apollo = new TetherDisplay.Core.ApolloController(rootDir);
                 string installPath = apollo.GetInstallScriptPath();
                 string connectPath = apollo.GetConnectScriptPath();
                 string depsPath = apollo.GetDependenciesScriptPath();
@@ -124,7 +124,7 @@ namespace AndroidUsbDisplay
         {
             try
             {
-                string logPath = Path.Combine(Path.GetTempPath(), "AndroidUsbDisplay_error.log");
+                string logPath = Path.Combine(Path.GetTempPath(), "TetherDisplay_error.log");
                 File.AppendAllText(logPath, string.Format("[{0:yyyy-MM-dd HH:mm:ss}] {1}{2}", DateTime.Now, ex, Environment.NewLine));
             }
             catch { }

@@ -3,12 +3,13 @@ using System.IO;
 using System.Text;
 using Microsoft.Win32;
 
-namespace AndroidUsbDisplay.Core
+namespace TetherDisplay.Core
 {
     public sealed class AppSettings
     {
         private const string RunRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string RunValueName = "AndroidUsbDisplay";
+        private const string RunValueName = "TetherDisplay";
+        private const string LegacyRunValueName = "AndroidUsbDisplay";
 
         public bool AutoAdbEnabled { get; set; }
         public bool WatchdogEnabled { get; set; }
@@ -33,6 +34,14 @@ namespace AndroidUsbDisplay.Core
         {
             string dir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "TetherDisplay");
+            return Path.Combine(dir, "settings.ini");
+        }
+
+        public static string GetLegacySettingsFilePath()
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "AndroidUsbDisplay");
             return Path.Combine(dir, "settings.ini");
         }
@@ -43,6 +52,11 @@ namespace AndroidUsbDisplay.Core
             try
             {
                 string path = GetSettingsFilePath();
+                if (!File.Exists(path))
+                {
+                    string legacyPath = GetLegacySettingsFilePath();
+                    if (File.Exists(legacyPath)) path = legacyPath;
+                }
                 if (File.Exists(path))
                 {
                     foreach (string rawLine in File.ReadAllLines(path, Encoding.UTF8))
@@ -109,7 +123,7 @@ namespace AndroidUsbDisplay.Core
                 }
 
                 var sb = new StringBuilder();
-                sb.AppendLine("# Android USB Display v3.1 Settings (100% local)");
+                sb.AppendLine("# TetherDisplay Settings (100% local)");
                 sb.AppendLine("AutoAdbEnabled=" + (AutoAdbEnabled ? "true" : "false"));
                 sb.AppendLine("WatchdogEnabled=" + (WatchdogEnabled ? "true" : "false"));
                 sb.AppendLine("StartWithWindows=" + (StartWithWindows ? "true" : "false"));
@@ -138,7 +152,9 @@ namespace AndroidUsbDisplay.Core
                 {
                     if (key == null) return false;
                     object val = key.GetValue(RunValueName);
-                    return val != null && !string.IsNullOrWhiteSpace(val.ToString());
+                    if (val != null && !string.IsNullOrWhiteSpace(val.ToString())) return true;
+                    object legacyVal = key.GetValue(LegacyRunValueName);
+                    return legacyVal != null && !string.IsNullOrWhiteSpace(legacyVal.ToString());
                 }
             }
             catch
@@ -154,6 +170,10 @@ namespace AndroidUsbDisplay.Core
                 using (var key = Registry.CurrentUser.CreateSubKey(RunRegKey))
                 {
                     if (key == null) return false;
+                    if (key.GetValue(LegacyRunValueName) != null)
+                    {
+                        key.DeleteValue(LegacyRunValueName, false);
+                    }
                     if (enabled)
                     {
                         key.SetValue(RunValueName, "\"" + exePath + "\" --minimized", RegistryValueKind.String);

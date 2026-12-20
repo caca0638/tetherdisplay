@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 
-namespace AndroidUsbDisplay.Core
+namespace TetherDisplay.Core
 {
     public static class Strings
     {
@@ -102,7 +102,7 @@ namespace AndroidUsbDisplay.Core
             { "thermal_msg_fmt", "Android cihaz sıcaklığı {0:0.0} °C seviyesine ulaştı! Ekran parlaklığını %38'e düşürmeniz önerilir." },
             { "revert_confirm_title", "Ayarları Geri Al / Sıfırla" },
             { "revert_confirm_msg", "Tüm Windows ayarları varsayılana döndürülecek:\n• USB adaptörü DHCP'ye döner\n• USB Seçmeli Askıya Alma açılır\n• 2. ekran görev çubuğu geri gelir\n• Windows başlangıç kaydı silinir\n\nDevam edilsin mi?" },
-            { "log_ready", "Android USB Display v3.1 hazır (%100 Çevrimdışı Mod)." },
+            { "log_ready", "TetherDisplay hazır (%100 Çevrimdışı Mod)." },
             { "log_safe_copied_fmt", "Güvenli Mod: Kablolu sabit IP ({0}) panoya kopyalandı. Telefonda Artemis'i açıp bağlanabilirsiniz." },
             { "log_safe_stop", "Güvenli Mod: Telefonda Artemis'ten çıkın veya USB kabloyu çekin — sanal ekran ~2 sn'de otomatik kapanır." },
             { "log_closed_ok", "[OK] Sanal ikinci ekran tamamen kapatıldı! Tek ekrana dönüldü." },
@@ -204,7 +204,7 @@ namespace AndroidUsbDisplay.Core
             { "thermal_msg_fmt", "Android device reached {0:0.0} °C! Lowering brightness to 38% is recommended." },
             { "revert_confirm_title", "Revert / Reset All Settings" },
             { "revert_confirm_msg", "All Windows tweaks will be restored to defaults:\n• USB adapter reverted to DHCP\n• USB Selective Suspend re-enabled\n• 2nd display taskbar restored\n• Windows startup entry removed\n\nContinue?" },
-            { "log_ready", "Android USB Display v3.1 ready (100% Offline Mode)." },
+            { "log_ready", "TetherDisplay ready (100% Offline Mode)." },
             { "log_safe_copied_fmt", "Safe Mode: Wired static IP ({0}) copied to clipboard. Open Artemis on your phone to connect." },
             { "log_safe_stop", "Safe Mode: Close Artemis on your phone or unplug USB — virtual display disappears in ~2s." },
             { "log_closed_ok", "[OK] Virtual second display closed cleanly! Back to single screen." },

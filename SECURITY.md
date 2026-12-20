@@ -1,11 +1,11 @@
 # Security & Privacy Policy / Güvenlik ve Gizlilik
 
-> **TL;DR:** `AndroidUsbDisplay.exe` is open-source, runs **100% offline at runtime**, collects zero telemetry, and does not invoke `adb.exe` unless you explicitly opt in.
+> **TL;DR:** `TetherDisplay.exe` is open-source, runs **100% offline at runtime**, collects zero telemetry, and does not invoke `adb.exe` unless you explicitly opt in.
 
 ---
 
 ## 1. Offline Runtime & Zero Telemetry
-* `AndroidUsbDisplay.exe` contains no `HttpClient`, `WebClient`, `WebRequest`, analytics, telemetry, or external URL calls.
+* `TetherDisplay.exe` contains no `HttpClient`, `WebClient`, `WebRequest`, analytics, telemetry, or external URL calls.
 * The only URL referenced in `src/` is your own local Apollo web interface (`https://localhost:47990`).
 * [`scripts/install.ps1`](scripts/install.ps1) downloads a dependency only when setup needs its file and a trusted pin supplies an HTTPS URL. [`scripts/connect.ps1`](scripts/connect.ps1) uses cached files and separately installed tools.
 
@@ -54,21 +54,21 @@ Only when you explicitly enable **"Full Auto (ADB)"** does the app run local `ad
 
 ## 4. CI Build Integrity & SHA-256 Verification
 Unsigned open-source binaries can trigger Windows SmartScreen warnings. You have two ways to establish trust:
-1. **Verify the official CI Release package:** Every release ZIP (`AndroidUsbDisplay-win-x64.zip`) and `AndroidUsbDisplay.exe` is built cleanly on Microsoft's `windows-latest` GitHub Actions runner ([.github/workflows/build.yml](.github/workflows/build.yml)), tested by extracting into a clean directory, and published alongside `SHA256SUMS.txt`. First verify the downloaded ZIP hash, then extract the ZIP before verifying `AndroidUsbDisplay.exe`:
+1. **Verify the official CI Release package:** Every release ZIP (`TetherDisplay-win-x64.zip`) and `TetherDisplay.exe` is built cleanly on Microsoft's `windows-latest` GitHub Actions runner ([.github/workflows/build.yml](.github/workflows/build.yml)), tested by extracting into a clean directory, and published alongside `SHA256SUMS.txt`. First verify the downloaded ZIP hash, then extract the ZIP before verifying `TetherDisplay.exe`:
    ```powershell
-   Get-FileHash .\AndroidUsbDisplay-win-x64.zip -Algorithm SHA256
-   Expand-Archive .\AndroidUsbDisplay-win-x64.zip -DestinationPath .\AndroidUsbDisplay
-   Get-FileHash .\AndroidUsbDisplay\AndroidUsbDisplay.exe -Algorithm SHA256
+   Get-FileHash .\TetherDisplay-win-x64.zip -Algorithm SHA256
+   Expand-Archive .\TetherDisplay-win-x64.zip -DestinationPath .\TetherDisplay
+   Get-FileHash .\TetherDisplay\TetherDisplay.exe -Algorithm SHA256
    ```
    > **Note on local builds:** Two separate compilations with .NET Framework `csc.exe` embed build timestamps and module version IDs (MVID), so a locally compiled `.exe` will **not** produce the exact same SHA-256 hash as the GitHub Actions artifact. `SHA256SUMS.txt` verifies download integrity against the official CI release.
-2. **Build locally from source:** Inspect `src/` and run `.\build.ps1` (or `Start-AndroidUsbDisplay.bat`) to compile directly on your own machine using Windows' built-in `csc.exe`.
+2. **Build locally from source:** Inspect `src/` and run `.\build.ps1` (or `Start-TetherDisplay.bat`) to compile directly on your own machine using Windows' built-in `csc.exe`.
 
 ## 5. Stateful Revert
-Click **"Revert / Reset All Settings"** in the app (or run `.\scripts\install.ps1 -RevertAll`) to restore saved pre-install settings from `%ProgramData%\AndroidUsbDisplay\install-backup.json` and `%LOCALAPPDATA%\AndroidUsbDisplay\user-backup.json`:
+Click **"Revert / Reset All Settings"** in the app (or run `.\scripts\install.ps1 -RevertAll`) to restore saved pre-install settings from `%ProgramData%\TetherDisplay\install-backup.json` and `%LOCALAPPDATA%\TetherDisplay\user-backup.json` (legacy `AndroidUsbDisplay` backups are read automatically when upgrading):
 * Saved USB adapter IP/DHCP, default routes, interface metrics, and network category. Setup preserves DNS configuration.
 * Windows USB Selective Suspend and USB hub power-management flags
 * Apollo `sunshine.conf` and `apps.json` originals
-* Secondary display taskbar, screensaver, and `HKCU\...\Run\AndroidUsbDisplay` startup entry
+* Secondary display taskbar, screensaver, and `HKCU\...\Run\TetherDisplay` startup entry (legacy `AndroidUsbDisplay` entry is also removed on revert)
 
 Setup preserves existing IPv4 addresses and routes unless you request DHCP with `-UseDhcp`. Revert resolves all saved adapters by interface GUID and reports any disconnected adapter that still needs to be restored. Older backups without a GUID require the adapter name, MAC address and interface description to match, and contain only one IPv4 address and gateway.
 

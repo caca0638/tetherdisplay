@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
-    Android USB Display - Stateful Installer, Optimizer & Reliable Revert Engine (Windows 10/11)
+    TetherDisplay - Stateful Installer, Optimizer & Reliable Revert Engine (Windows 10/11)
 .DESCRIPTION
     - Shows and targets ONLY the selected Android USB tethering adapter (never modifies unrelated NICs).
     - Preserves all existing user settings in Apollo sunshine.conf and apps.json (non-destructive merge).
     - Captures first-ever original state before modifying anything:
-        * Machine state: %ProgramData%\AndroidUsbDisplay\install-backup.json
-        * User HKCU state: %LOCALAPPDATA%\AndroidUsbDisplay\user-backup.json
+        * Machine state: %ProgramData%\TetherDisplay\install-backup.json (reads legacy AndroidUsbDisplay backup if present)
+        * User HKCU state: %LOCALAPPDATA%\TetherDisplay\user-backup.json (reads legacy AndroidUsbDisplay backup if present)
     - -RevertAll restores from those saved original state snapshots instead of hardcoded guesses.
-    - Writes a detailed per-step execution report to %ProgramData%\AndroidUsbDisplay\last-run-report.json
+    - Writes a detailed per-step execution report to %ProgramData%\TetherDisplay\last-run-report.json
       so ApolloController accurately reports UAC cancel, partial failure, or full completion.
 #>
 [CmdletBinding()]
@@ -36,12 +36,13 @@ $rootDir   = Split-Path -Parent $scriptDir
 $dlDir     = Join-Path $rootDir "downloads"
 . (Join-Path $scriptDir "dependencies.ps1")
 
-$machineStateDir = Join-Path $env:ProgramData "AndroidUsbDisplay"
+$machineStateDir = Join-Path $env:ProgramData "TetherDisplay"
 $machineBackup   = Join-Path $machineStateDir "install-backup.json"
+$legacyMachineBackup = Join-Path (Join-Path $env:ProgramData "AndroidUsbDisplay") "install-backup.json"
 $reportFile      = Join-Path $machineStateDir "last-run-report.json"
 
 if ([string]::IsNullOrWhiteSpace($UserBackupPath)) {
-    $UserBackupPath = Join-Path (Join-Path $env:LOCALAPPDATA "AndroidUsbDisplay") "user-backup.json"
+    $UserBackupPath = Join-Path (Join-Path $env:LOCALAPPDATA "TetherDisplay") "user-backup.json"
 }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -71,10 +72,18 @@ function Write-JsonFile($path, $obj) {
 }
 
 function Read-UserBackup($path) {
-    if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { return $null }
-    $backup = Get-Content -LiteralPath $path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    $resolvedPath = $path
+    if (-not (Test-Path -LiteralPath $resolvedPath -ErrorAction Stop)) {
+        $legacyUserBackup = Join-Path (Join-Path $env:LOCALAPPDATA "AndroidUsbDisplay") "user-backup.json"
+        if (Test-Path -LiteralPath $legacyUserBackup -ErrorAction Stop) {
+            $resolvedPath = $legacyUserBackup
+        } else {
+            return $null
+        }
+    }
+    $backup = Get-Content -LiteralPath $resolvedPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     if (-not $backup.CapturedAt -or -not $backup.MMTaskbarEnabled) {
-        throw "Invalid user preferences backup: $path"
+        throw "Invalid user preferences backup: $resolvedPath"
     }
     if ($backup.UserSid -and $backup.UserSid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
         throw "The user preferences backup belongs to another Windows account."
@@ -83,11 +92,18 @@ function Read-UserBackup($path) {
 }
 
 function Read-MachineBackup {
-    if (-not (Test-Path -LiteralPath $machineBackup)) { return $null }
-    $backup = Get-Content -LiteralPath $machineBackup -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    $resolvedBackup = $machineBackup
+    if (-not (Test-Path -LiteralPath $resolvedBackup)) {
+        if (Test-Path -LiteralPath $legacyMachineBackup) {
+            $resolvedBackup = $legacyMachineBackup
+        } else {
+            return $null
+        }
+    }
+    $backup = Get-Content -LiteralPath $resolvedBackup -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     if (-not $backup.CapturedAt -or
         (-not $backup.PSObject.Properties["Adapters"] -and -not $backup.PSObject.Properties["Adapter"])) {
-        throw "Invalid machine backup: $machineBackup"
+        throw "Invalid machine backup: $resolvedBackup"
     }
     if (-not $backup.PSObject.Properties["Adapters"]) {
         $adapters = @()
@@ -236,7 +252,7 @@ function Save-UserHkcuBackupIfNeeded($path) {
         ScrnsaveExe       = Get-RegistryValueInfo $deskPath "SCRNSAVE.EXE"
         ScreenSaveActive  = Get-RegistryValueInfo $deskPath "ScreenSaveActive"
         ScreenSaveTimeOut = Get-RegistryValueInfo $deskPath "ScreenSaveTimeOut"
-        RunEntry          = Get-RegistryValueInfo $runPath "AndroidUsbDisplay"
+        RunEntry          = Get-RegistryValueInfo $runPath "TetherDisplay"
     }
     Write-JsonFile $path $backup
     return $backup
@@ -270,8 +286,11 @@ function Restore-UserHkcuFromBackup($path) {
         }
 
         if ($backup.RunEntry -and $backup.RunEntry.Existed) {
-            Set-ItemProperty -Path $runPath -Name "AndroidUsbDisplay" -Value ([string]$backup.RunEntry.Value) -ErrorAction Stop
-        } elseif ((Get-RegistryValueInfo $runPath "AndroidUsbDisplay").Existed) {
+            Set-ItemProperty -Path $runPath -Name "TetherDisplay" -Value ([string]$backup.RunEntry.Value) -ErrorAction Stop
+        } elseif ((Get-RegistryValueInfo $runPath "TetherDisplay").Existed) {
+            Remove-ItemProperty -Path $runPath -Name "TetherDisplay" -ErrorAction Stop
+        }
+        if ((Get-RegistryValueInfo $runPath "AndroidUsbDisplay").Existed) {
             Remove-ItemProperty -Path $runPath -Name "AndroidUsbDisplay" -ErrorAction Stop
         }
         return "Restored HKCU taskbar, screensaver, and startup from saved backup."
@@ -459,7 +478,7 @@ try {
 # ============================================================
 if ($RevertAll) {
     Write-Host "============================================================" -ForegroundColor Yellow
-    Write-Host "  Android USB Display - Stateful Revert" -ForegroundColor White
+    Write-Host "  TetherDisplay - Stateful Revert" -ForegroundColor White
     Write-Host "============================================================" -ForegroundColor Yellow
 
     $backup = $existingBackup
@@ -589,7 +608,7 @@ if ($RevertAll) {
 # INSTALL / OPTIMIZE MODE
 # ============================================================
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  Android USB Display - Stateful Install & Optimizer" -ForegroundColor White
+Write-Host "  TetherDisplay - Stateful Install & Optimizer" -ForegroundColor White
 Write-Host "============================================================" -ForegroundColor Cyan
 
 if (-not $existingBackup) {
@@ -725,7 +744,7 @@ if (Test-Path $configDir) {
                 Write-Host "[OK] Preserved & updated Virtual Display profile '$($existingApp.name)'." -ForegroundColor Green
             } else {
                 $newApp = [PSCustomObject]@{
-                    name                      = "Android USB Monitor"
+                    name                      = "TetherDisplay"
                     output                    = ""
                     cmd                       = ""
                     "exclude-global-prep-cmd" = $false
@@ -743,7 +762,7 @@ if (Test-Path $configDir) {
                     uuid                      = [guid]::NewGuid().ToString().ToUpper()
                 }
                 $appsJson.apps = @($newApp) + @($appsJson.apps)
-                Write-Host "[OK] Added 'Android USB Monitor' profile while preserving existing apps." -ForegroundColor Green
+                Write-Host "[OK] Added 'TetherDisplay' profile while preserving existing apps." -ForegroundColor Green
             }
             [System.IO.File]::WriteAllText($appsFile, ($appsJson | ConvertTo-Json -Depth 10), $utf8NoBom)
         }

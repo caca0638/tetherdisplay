@@ -1,6 +1,6 @@
 using System;
 
-namespace AndroidUsbDisplay.Core
+namespace TetherDisplay.Core
 {
     public sealed class DisplayInfo
     {

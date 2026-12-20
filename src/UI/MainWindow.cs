@@ -10,9 +10,9 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
-using AndroidUsbDisplay.Core;
+using TetherDisplay.Core;
 
-namespace AndroidUsbDisplay.UI
+namespace TetherDisplay.UI
 {
     public sealed class MainWindow : Window
     {
@@ -104,14 +104,14 @@ namespace AndroidUsbDisplay.UI
         public MainWindow(string rootDir, bool startMinimized)
         {
             _rootDir = rootDir;
-            _exePath = System.IO.Path.Combine(rootDir, "AndroidUsbDisplay.exe");
+            _exePath = System.IO.Path.Combine(rootDir, "TetherDisplay.exe");
             _settings = AppSettings.Load();
             Strings.SetLanguage(_settings.Language);
 
             _adb = new AdbClient(rootDir);
             _apollo = new ApolloController(rootDir);
 
-            Title = "Android USB Display";
+            Title = "TetherDisplay";
             Width = 440;
             Height = 720;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -173,7 +173,7 @@ namespace AndroidUsbDisplay.UI
                 {
                     e.Cancel = true;
                     Hide();
-                    _tray.ShowBalloon("Android USB Display", Strings.T("tray_minimized_msg"), System.Windows.Forms.ToolTipIcon.Info);
+                    _tray.ShowBalloon("TetherDisplay", Strings.T("tray_minimized_msg"), System.Windows.Forms.ToolTipIcon.Info);
                 }
                 else
                 {
@@ -284,7 +284,7 @@ namespace AndroidUsbDisplay.UI
             var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             titleRow.Children.Add(new TextBlock
             {
-                Text = "Android USB Display",
+                Text = "TetherDisplay",
                 Foreground = TextPrimary,
                 FontSize = 15.5,
                 FontWeight = FontWeights.SemiBold
@@ -1039,8 +1039,8 @@ namespace AndroidUsbDisplay.UI
             }
 
             string tip = active
-                ? string.Format("Android USB Display - {0}x{1} {2}Hz", s.ApolloVirtualDisplay.Width, s.ApolloVirtualDisplay.Height, s.ApolloVirtualDisplay.RefreshRateHz)
-                : (s.UsbNetwork.Found ? "Android USB Display - " + s.UsbNetwork.IpAddress : "Android USB Display");
+                ? string.Format("TetherDisplay - {0}x{1} {2}Hz", s.ApolloVirtualDisplay.Width, s.ApolloVirtualDisplay.Height, s.ApolloVirtualDisplay.RefreshRateHz)
+                : (s.UsbNetwork.Found ? "TetherDisplay - " + s.UsbNetwork.IpAddress : "TetherDisplay");
             _tray.UpdateState(canStop, hasWarning, tip, _settings.WatchdogEnabled, adbOn);
         }
 

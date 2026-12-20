@@ -1,4 +1,5 @@
 # Built executable & release staging (auto-built by build.ps1 / distributed via GitHub Releases ZIP)
+TetherDisplay.exe
 AndroidUsbDisplay.exe
 dist/
 SHA256SUMS.txt

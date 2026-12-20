@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
-namespace AndroidUsbDisplay.Core
+namespace TetherDisplay.Core
 {
     public static class DisplayMonitor
     {
