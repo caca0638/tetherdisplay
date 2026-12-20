@@ -1,9 +1,18 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace TetherDisplay.Core
 {
+    public sealed class DisplayLayoutSnapshot
+    {
+        internal object Paths { get; set; }
+        internal object Modes { get; set; }
+        public List<DisplayInfo> Displays { get; set; }
+        public DisplayTopology Topology { get; set; }
+    }
+
     public static class DisplayMonitor
     {
         private const int DISPLAY_DEVICE_ACTIVE = 0x00000001;
@@ -11,6 +20,16 @@ namespace TetherDisplay.Core
         private const int ENUM_CURRENT_SETTINGS = -1;
         private const uint MONITOR_DEFAULTTONEAREST = 2;
         private const int MDT_EFFECTIVE_DPI = 0;
+
+        private const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+        private const uint QDC_DATABASE_CURRENT = 0x00000004;
+        private const uint SDC_TOPOLOGY_INTERNAL = 0x00000001;
+        private const uint SDC_TOPOLOGY_CLONE = 0x00000002;
+        private const uint SDC_TOPOLOGY_EXTEND = 0x00000004;
+        private const uint SDC_TOPOLOGY_EXTERNAL = 0x00000008;
+        private const uint SDC_APPLY = 0x00000080;
+        private const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x00000020;
+        private const uint SDC_ALLOW_CHANGES = 0x00000400;
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
         private struct DISPLAY_DEVICE
@@ -74,6 +93,312 @@ namespace TetherDisplay.Core
 
         [DllImport("shcore.dll")]
         private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LUID
+        {
+            public uint LowPart;
+            public int HighPart;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_RATIONAL
+        {
+            public uint Numerator;
+            public uint Denominator;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_PATH_SOURCE_INFO
+        {
+            public LUID adapterId;
+            public uint id;
+            public uint modeInfoIdx;
+            public uint statusFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_PATH_TARGET_INFO
+        {
+            public LUID adapterId;
+            public uint id;
+            public uint modeInfoIdx;
+            public uint outputTechnology;
+            public uint rotation;
+            public uint scaling;
+            public DISPLAYCONFIG_RATIONAL refreshRate;
+            public uint scanLineOrdering;
+            public int targetAvailable;
+            public uint statusFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_PATH_INFO
+        {
+            public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo;
+            public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo;
+            public uint flags;
+        }
+
+        // Fixed 64-byte opaque payload layout matching Win32 DISPLAYCONFIG_MODE_INFO on x86/x64.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_MODE_INFO
+        {
+            public uint infoType;
+            public uint id;
+            public LUID adapterId;
+            public ulong modeData0;
+            public ulong modeData1;
+            public ulong modeData2;
+            public ulong modeData3;
+            public ulong modeData4;
+            public ulong modeData5;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern int GetDisplayConfigBufferSizes(
+            uint flags,
+            out uint numPathArrayElements,
+            out uint numModeInfoArrayElements);
+
+        [DllImport("user32.dll")]
+        private static extern int QueryDisplayConfig(
+            uint flags,
+            ref uint numPathArrayElements,
+            [Out] DISPLAYCONFIG_PATH_INFO[] pathArray,
+            ref uint numModeInfoArrayElements,
+            [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
+            out uint currentTopologyId);
+
+        [DllImport("user32.dll")]
+        private static extern int QueryDisplayConfig(
+            uint flags,
+            ref uint numPathArrayElements,
+            [Out] DISPLAYCONFIG_PATH_INFO[] pathArray,
+            ref uint numModeInfoArrayElements,
+            [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
+            IntPtr currentTopologyId);
+
+        [DllImport("user32.dll")]
+        private static extern int SetDisplayConfig(
+            uint numPathArrayElements,
+            [In] DISPLAYCONFIG_PATH_INFO[] pathArray,
+            uint numModeInfoArrayElements,
+            [In] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
+            uint flags);
+
+        public static DisplayTopology GetCurrentTopology()
+        {
+            try
+            {
+                uint pathCount, modeCount;
+                int err = GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, out pathCount, out modeCount);
+                if (err != 0) return DisplayTopology.Unknown;
+
+                var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+                var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+                uint topologyId;
+                err = QueryDisplayConfig(QDC_DATABASE_CURRENT, ref pathCount, paths, ref modeCount, modes, out topologyId);
+                if (err != 0) return DisplayTopology.Unknown;
+
+                if (topologyId == SDC_TOPOLOGY_INTERNAL) return DisplayTopology.Internal;
+                if (topologyId == SDC_TOPOLOGY_CLONE) return DisplayTopology.Clone;
+                if (topologyId == SDC_TOPOLOGY_EXTEND) return DisplayTopology.Extend;
+                if (topologyId == SDC_TOPOLOGY_EXTERNAL) return DisplayTopology.External;
+                return DisplayTopology.Unknown;
+            }
+            catch
+            {
+                return DisplayTopology.Unknown;
+            }
+        }
+
+        public static bool IsApolloExtended(DisplayTopology topology, DisplayInfo primary, DisplayInfo apolloVirtual)
+        {
+            if (topology != DisplayTopology.Extend || primary == null || apolloVirtual == null)
+                return false;
+            return (primary.PosX != apolloVirtual.PosX || primary.PosY != apolloVirtual.PosY);
+        }
+
+        public static bool IsApolloIndependentOfAllPhysical(List<DisplayInfo> displays)
+        {
+            if (displays == null) return false;
+            var apollo = displays.FirstOrDefault(d => d != null && d.IsApolloVirtual);
+            if (apollo == null) return false;
+            var physicals = displays.Where(d => d != null && !d.IsApolloVirtual).ToList();
+            if (physicals.Count == 0) return false;
+            return physicals.All(p => p.PosX != apollo.PosX || p.PosY != apollo.PosY);
+        }
+
+        public static bool PreservesPhysicalDisplays(List<DisplayInfo> before, List<DisplayInfo> after)
+        {
+            if (before == null) return true;
+            if (after == null) return false;
+
+            var beforePhys = before.Where(d => d != null && !d.IsApolloVirtual).ToList();
+            if (beforePhys.Count == 0) return true;
+
+            var afterPhys = after.Where(d => d != null && !d.IsApolloVirtual).ToList();
+            if (afterPhys.Count < beforePhys.Count) return false;
+
+            foreach (var prev in beforePhys)
+            {
+                bool matched = afterPhys.Any(cur =>
+                    (!string.IsNullOrEmpty(prev.DeviceId) && string.Equals(prev.DeviceId, cur.DeviceId, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrEmpty(prev.DeviceName) && string.Equals(prev.DeviceName, cur.DeviceName, StringComparison.OrdinalIgnoreCase)));
+                if (!matched) return false;
+            }
+            return true;
+        }
+
+        private static DisplayLayoutSnapshot CaptureActiveSnapshot(List<DisplayInfo> currentDisplays, DisplayTopology currentTopology)
+        {
+            uint pathCount, modeCount;
+            int err = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out pathCount, out modeCount);
+            if (err != 0) return null;
+
+            var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+            var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+            err = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+            if (err != 0) return null;
+
+            Array.Resize(ref paths, (int)pathCount);
+            Array.Resize(ref modes, (int)modeCount);
+
+            return new DisplayLayoutSnapshot
+            {
+                Paths = paths,
+                Modes = modes,
+                Displays = currentDisplays != null ? new List<DisplayInfo>(currentDisplays) : new List<DisplayInfo>(),
+                Topology = currentTopology
+            };
+        }
+
+        public static ActionResult RestoreDisplaySnapshot(DisplayLayoutSnapshot snapshot)
+        {
+            if (snapshot == null)
+                return new ActionResult { Success = false, Message = "No display layout snapshot available." };
+
+            var paths = snapshot.Paths as DISPLAYCONFIG_PATH_INFO[];
+            var modes = snapshot.Modes as DISPLAYCONFIG_MODE_INFO[];
+            if (paths == null || paths.Length == 0 || modes == null)
+                return new ActionResult { Success = false, Message = "Display layout snapshot is incomplete." };
+
+            try
+            {
+                int err = SetDisplayConfig(
+                    (uint)paths.Length,
+                    paths,
+                    (uint)modes.Length,
+                    modes,
+                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+
+                if (err != 0)
+                    return new ActionResult { Success = false, Message = "SetDisplayConfig restore failed (Win32 error " + err + ")." };
+
+                return new ActionResult { Success = true, Message = "Previous display layout restored." };
+            }
+            catch (Exception ex)
+            {
+                return new ActionResult { Success = false, Message = "Display restore failed: " + ex.Message };
+            }
+        }
+
+        public static ActionResult TryExtendApolloDisplay(out DisplayLayoutSnapshot previousSnapshot)
+        {
+            previousSnapshot = null;
+            List<DisplayInfo> beforeDisplays = GetActiveDisplays();
+            DisplayInfo beforePrimary, beforeApollo;
+            List<DisplayInfo> beforeOtherPhys;
+            ClassifyDisplays(beforeDisplays, out beforePrimary, out beforeApollo, out beforeOtherPhys);
+
+            if (beforePrimary == null || beforeApollo == null)
+            {
+                return new ActionResult
+                {
+                    Success = false,
+                    Message = Strings.CurrentLang == "tr"
+                        ? "Genişletmek için hem fiziksel ana ekran hem Apollo sanal ekranı bağlı olmalıdır."
+                        : "Both a physical display and the Apollo virtual display must be attached to extend."
+                };
+            }
+
+            DisplayTopology beforeTopology = GetCurrentTopology();
+            if (IsApolloExtended(beforeTopology, beforePrimary, beforeApollo) && IsApolloIndependentOfAllPhysical(beforeDisplays))
+            {
+                return new ActionResult
+                {
+                    Success = true,
+                    Message = Strings.CurrentLang == "tr"
+                        ? "Apollo sanal ekranı zaten Genişlet (Extend) modunda."
+                        : "Apollo virtual display is already extended."
+                };
+            }
+
+            DisplayLayoutSnapshot snap = CaptureActiveSnapshot(beforeDisplays, beforeTopology);
+            if (snap == null)
+            {
+                return new ActionResult
+                {
+                    Success = false,
+                    Message = Strings.CurrentLang == "tr"
+                        ? "Mevcut ekran düzeni yedeklenemedi — güvenli kalmak için değişiklik yapılmadı."
+                        : "Could not capture current display layout — no changes were made."
+                };
+            }
+
+            try
+            {
+                int err = SetDisplayConfig(0, null, 0, null, SDC_TOPOLOGY_EXTEND | SDC_APPLY);
+                if (err != 0)
+                {
+                    return new ActionResult
+                    {
+                        Success = false,
+                        Message = "SetDisplayConfig (Extend) failed (Win32 error " + err + ")."
+                    };
+                }
+            }
+            catch (Exception ex)
+            {
+                return new ActionResult
+                {
+                    Success = false,
+                    Message = "SetDisplayConfig (Extend) error: " + ex.Message
+                };
+            }
+
+            // Re-query Windows to confirm Apollo is actually extended AND all physical displays were preserved.
+            System.Threading.Thread.Sleep(450);
+            List<DisplayInfo> afterDisplays = GetActiveDisplays();
+            DisplayInfo afterPrimary, afterApollo;
+            List<DisplayInfo> afterOtherPhys;
+            ClassifyDisplays(afterDisplays, out afterPrimary, out afterApollo, out afterOtherPhys);
+            DisplayTopology afterTopology = GetCurrentTopology();
+
+            if (!IsApolloExtended(afterTopology, afterPrimary, afterApollo) ||
+                !IsApolloIndependentOfAllPhysical(afterDisplays) ||
+                !PreservesPhysicalDisplays(beforeDisplays, afterDisplays))
+            {
+                ActionResult revert = RestoreDisplaySnapshot(snap);
+                return new ActionResult
+                {
+                    Success = false,
+                    Message = Strings.CurrentLang == "tr"
+                        ? ("Genişletme doğrulanamadı — önceki ekran düzeni geri yükleme: " + (revert.Success ? "OK" : revert.Message))
+                        : ("Extend verification failed — restore previous layout: " + (revert.Success ? "OK" : revert.Message))
+                };
+            }
+
+            previousSnapshot = snap;
+            return new ActionResult
+            {
+                Success = true,
+                Message = Strings.CurrentLang == "tr"
+                    ? "Apollo sanal ekranı genişletildi — 15 sn içinde onaylayın veya geri alın."
+                    : "Apollo virtual display extended — confirm within 15s or it will revert."
+            };
+        }
 
         public static List<DisplayInfo> GetActiveDisplays()
         {

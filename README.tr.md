@@ -27,19 +27,17 @@
 
 ## Hızlı Başlangıç
 
-1. **Release ZIP Paketini İndirin veya Kaynaktan Derleyin:**
-   * **[GitHub Releases](https://github.com/caca0638/tetherdisplay/releases)** sayfasından **`TetherDisplay-win-x64.zip`** ve **`SHA256SUMS.txt`** dosyalarını indirin, ZIP arşivinin tamamını bir klasöre çıkarın *(`scripts/` klasörü `TetherDisplay.exe` yanında kalmalıdır)* ve **`TetherDisplay.exe`** dosyasını çalıştırın, **VEYA**
+1. **Windows Kurucusu, Release ZIP veya Kaynaktan Derleme:**
+   * **Önerilen:** **[GitHub Releases](https://github.com/caca0638/tetherdisplay/releases)** sayfasından **`TetherDisplay-Setup.exe`** ve **`SHA256SUMS.txt`** dosyalarını indirip `Program Files\TetherDisplay` altına kurun ve Başlat Menüsü'nden çalıştırın, **VEYA**
+   * **`TetherDisplay-win-x64.zip`** ve **`SHA256SUMS.txt`** indirip tüm arşivi bir klasöre çıkarın *(`scripts/` ve `dependency-hashes.json` `TetherDisplay.exe` yanında kalmalıdır)* ve **`TetherDisplay.exe`** dosyasını çalıştırın, **VEYA**
    * Repoyu klonlayıp **`Start-TetherDisplay.bat`** dosyasına çift tıklayın (Windows'un yerleşik `csc.exe` derleyicisiyle kaynaktan derler).
-2. **Tek Seferlik Kurulum & Stabilite Onarımı:**
-   * Android cihazınızı veri destekli USB kablosuyla bağlayıp **USB İnternet Paylaşımı (USB Tethering)** açın *(Wi-Fi Hotspot gerekmez; mobil veri kapalıyken de çalışır)*.
-   * `TetherDisplay-win-x64.zip` paketi, resmi **[Apollo v0.4.6](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6)** ve **[Artemis v20.2.6](https://github.com/ClassicOldSong/moonlight-android/releases/tag/v20.2.6)** sürümlerini SHA-256 ile sabitleyen hazır `dependency-hashes.json` dosyasını içerir; kurulum bunları otomatik doğrulayıp indirir *(ADB isteğe bağlıdır ve varsayılan kurulumda indirilmez)*. İsterseniz aynı resmi sayfalardan elle de kurabilirsiniz *(detaylar: [SECURITY.md](SECURITY.md))*.
-   * Uygulama içinden **"Kurulum & Stabilite Onarımı"** butonuna tıklayın *(UAC yalnızca kurulum ve geri alma sırasında istenir)*.
-   * Apollo kurulumunda **Virtual Display Driver (SudoVDA)** işaretli kalsın.
-   * Açılan `https://localhost:47990` sayfasında yerel kullanıcı adı/şifre oluşturun.
-3. **Eşleştir & Bağlan:**
-   * İlk seferde Artemis'te cihazı eşleştirin (`https://localhost:47990/pin`).
-   * İlk bağlantıda **`Win + P` → Uzat (Extend)** seçin ve Windows Ekran Ayarları'ndan 2. ekran ölçeğini (ör. `%150`–`%175`) ayarlayın.
-   * *(İsteğe bağlı)* **"Tam Otomatik (ADB)"** seçeneğini açabilir, birden fazla ADB cihazı varsa hedef telefonu seçip sabitleyebilir ve **"Otomatik Tak-Çıkar"** veya **"Windows açılışında tepside başlat"** seçeneklerini etkinleştirebilirsiniz.
+2. **4 Adımlı Kurulum Sihirbazı:**
+   Uygulama ilk açılışta yalnızca sıradaki tek adımı vurgulayan ve tüm adımlar yeşil olunca otomatik daralan bir sihirbaz gösterir:
+   * **1) Apollo & Sürücü:** **"Kur & Onar"** butonuna tıklayın *(UAC yalnızca kurulum/geri almada istenir)*. İndirilenler `%LOCALAPPDATA%\TetherDisplay\downloads` altında tutulur; resmi **[Apollo v0.4.6](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6)** ve **[Artemis v20.2.6](https://github.com/ClassicOldSong/moonlight-android/releases/tag/v20.2.6)** dosyaları `dependency-hashes.json` ile SHA-256 doğrulanır, yükseltilmiş Apollo kurucusu yalnızca Administrators/SYSTEM erişimli geçici klasörden çalıştırılır ve **SudoVDA** sürücüsü denetlenir *(ADB isteğe bağlıdır)*.
+   * **2) USB Kablosu & Tethering:** Telefonu veri destekli USB kabloyla bağlayıp **USB İnternet Paylaşımı (USB Tethering)** açın *(mobil veri kapalıyken de çalışır)*.
+   * **3) Artemis Eşleştir & Bağlan:** İlk kullanımda `https://localhost:47990` adresinde yerel kullanıcı adı/parola oluşturun. Ardından **IP Kopyala**'ya tıklayıp Artemis'e ekleyin, gerekirse **PIN Sayfası** (`https://localhost:47990/pin`) ile eşleştirin ve **TetherDisplay**'i başlatın *(gerçek yayın doğrulandığında yeşil olur)*.
+   * **4) Ekranı Genişlet:** **Ekranı Genişlet** butonuna tıklayın (`SetDisplayConfig` ile önceki düzen yedeklenir, sonuç doğrulanır ve **15 saniyelik Koru / Geri Al** onayı çıkar), ardından **Ölçeği Ayarla** (`%150`–`%175`) açın.
+   * *(İsteğe bağlı)* **"Tam Otomatik (ADB)"**, cihaz seri sabitleme, **"Otomatik Tak-Çıkar"** veya **"Windows açılışında tepside başlat"** seçeneklerini açabilirsiniz.
 
 ---
 

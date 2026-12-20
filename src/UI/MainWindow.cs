@@ -23,8 +23,14 @@ namespace TetherDisplay.UI
         private readonly ApolloController _apollo;
         private readonly TrayManager _tray;
         private readonly DispatcherTimer _pollTimer;
+        private readonly DispatcherTimer _extendConfirmTimer;
 
         private bool _isBusy;
+        private bool _wizardUserExpanded;
+        private bool _wizardUserCollapsed;
+        private DisplayLayoutSnapshot _pendingDisplaySnapshot;
+        private DateTime _extendDeadlineUtc = DateTime.MinValue;
+        private int _extendCountdownSec;
         private bool _watchdogPaused;
         private bool _isPolling;
         private bool _refreshRequested;
@@ -51,6 +57,25 @@ namespace TetherDisplay.UI
         private TextBlock _alertText;
         private Button _alertActionBtn;
         private Action _currentAlertAction;
+
+        private Border _wizardCard;
+        private TextBlock _wizardTitleText;
+        private Button _wizardToggleBtn;
+        private StackPanel _wizardBody;
+        private Border[] _wizardPills = new Border[4];
+        private TextBlock[] _wizardPillTexts = new TextBlock[4];
+        private TextBlock _wizardStepText;
+        private StackPanel _wizardActions;
+        private Button _wizRepairBtn;
+        private Button _wizCopyIpBtn;
+        private Button _wizPinBtn;
+        private Button _wizExtendBtn;
+        private Button _wizScaleBtn;
+
+        private Border _keepRevertBanner;
+        private TextBlock _keepRevertText;
+        private Button _keepBtn;
+        private Button _revertDisplayBtn;
 
         private Button _heroBtn;
         private TextBlock _heroBtnTitle;
@@ -112,13 +137,14 @@ namespace TetherDisplay.UI
             _apollo = new ApolloController(rootDir);
 
             Title = "TetherDisplay";
-            Width = 440;
-            Height = 720;
+            Width = 450;
+            Height = 820;
+            MinHeight = 680;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = false;
             Background = BgCanvas;
-            ResizeMode = ResizeMode.NoResize;
+            ResizeMode = ResizeMode.CanMinimize;
             FontFamily = new FontFamily("Segoe UI");
 
             SourceInitialized += (s, e) =>
@@ -152,6 +178,9 @@ namespace TetherDisplay.UI
 
             _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             _pollTimer.Tick += async (s, e) => await RefreshStatusAsync();
+
+            _extendConfirmTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _extendConfirmTimer.Tick += (s, e) => OnExtendConfirmTick();
 
             Loaded += async (s, e) =>
             {
@@ -205,8 +234,22 @@ namespace TetherDisplay.UI
 
         public void ExitApplication()
         {
+            if (_pendingDisplaySnapshot != null)
+            {
+                _extendConfirmTimer.Stop();
+                var res = DisplayMonitor.RestoreDisplaySnapshot(_pendingDisplaySnapshot);
+                if (res.Success)
+                {
+                    _pendingDisplaySnapshot = null;
+                }
+                else
+                {
+                    AppendLog("[WARN] " + res.Message);
+                }
+            }
             _allowExit = true;
             _pollTimer.Stop();
+            _extendConfirmTimer.Stop();
             _tray.Dispose();
             Close();
             Application.Current.Shutdown();
@@ -253,6 +296,23 @@ namespace TetherDisplay.UI
             _logTitleText.Text = Strings.T("log_title");
             _exitLink.Content = Strings.T("btn_exit");
 
+            _wizardTitleText.Text = Strings.T("wiz_title");
+            _wizardPillTexts[0].Text = "1 " + Strings.T("wiz_p1");
+            _wizardPillTexts[1].Text = "2 " + Strings.T("wiz_p2");
+            _wizardPillTexts[2].Text = "3 " + Strings.T("wiz_p3");
+            _wizardPillTexts[3].Text = "4 " + Strings.T("wiz_p4");
+            _wizRepairBtn.Content = Strings.T("wiz_step1_btn");
+            _wizCopyIpBtn.Content = Strings.T("wiz_copy_ip_btn");
+            _wizPinBtn.Content = Strings.T("wiz_pin_btn");
+            _wizExtendBtn.Content = Strings.T("wiz_extend_btn");
+            _wizScaleBtn.Content = Strings.T("wiz_scale_btn");
+            _keepBtn.Content = Strings.T("wiz_keep_btn");
+            _revertDisplayBtn.Content = Strings.T("wiz_revert_btn");
+            if (_pendingDisplaySnapshot != null)
+            {
+                _keepRevertText.Text = Strings.F("wiz_keep_fmt", _extendCountdownSec);
+            }
+
             if (_tray != null) _tray.RefreshLanguage();
             if (_lastSnapshot != null) RenderSnapshot(_lastSnapshot);
         }
@@ -269,10 +329,12 @@ namespace TetherDisplay.UI
             var rootStack = new Grid { Margin = new Thickness(16, 13, 16, 14) };
             rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0: Header
             rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 1: Alert Banner
-            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 2: Hero Card
-            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 3: Telemetry 2x2
-            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 4: Quick Tools
-            rootStack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 5: Log
+            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 2: Keep/Revert Bar
+            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 3: Guided Setup Wizard
+            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 4: Hero Card
+            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 5: Telemetry 2x2
+            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 6: Quick Tools
+            rootStack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 7: Log
 
             // === 0. HEADER (Draggable) ===
             var header = new Grid { Margin = new Thickness(0, 0, 0, 10), Background = Brushes.Transparent };
@@ -377,7 +439,150 @@ namespace TetherDisplay.UI
             Grid.SetRow(_alertBanner, 1);
             rootStack.Children.Add(_alertBanner);
 
-            // === 2. HERO ACTION CARD ===
+            // === 2. 15-SECOND KEEP / REVERT DISPLAY CONFIRMATION BAR ===
+            _keepRevertBanner = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                Margin = new Thickness(0, 0, 0, 9),
+                Padding = new Thickness(10, 8, 10, 8),
+                CornerRadius = new CornerRadius(9),
+                Background = AccentAmberBg,
+                BorderBrush = AccentAmber,
+                BorderThickness = new Thickness(1)
+            };
+            var krGrid = new Grid();
+            krGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            krGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _keepRevertText = new TextBlock
+            {
+                Foreground = BrushOf("#FDE68A"),
+                FontSize = 10.5,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(_keepRevertText, 0);
+            krGrid.Children.Add(_keepRevertText);
+            var krBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            _keepBtn = CreateSmallButton("Keep", AccentGreen, Brushes.White);
+            _keepBtn.Margin = new Thickness(0, 0, 5, 0);
+            _keepBtn.Click += (s, e) => ConfirmKeepExtendedDisplay();
+            _revertDisplayBtn = CreateSmallButton("Revert", AccentRed, Brushes.White);
+            _revertDisplayBtn.Click += (s, e) => RevertExtendedDisplay();
+            krBtns.Children.Add(_keepBtn);
+            krBtns.Children.Add(_revertDisplayBtn);
+            Grid.SetColumn(krBtns, 1);
+            krGrid.Children.Add(krBtns);
+            _keepRevertBanner.Child = krGrid;
+            Grid.SetRow(_keepRevertBanner, 2);
+            rootStack.Children.Add(_keepRevertBanner);
+
+            // === 3. COLLAPSIBLE 4-STEP GUIDED SETUP WIZARD ===
+            _wizardCard = new Border
+            {
+                Margin = new Thickness(0, 0, 0, 9),
+                Padding = new Thickness(11, 9, 11, 9),
+                CornerRadius = new CornerRadius(11),
+                Background = BgCard,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1)
+            };
+            var wizStack = new StackPanel();
+            var wizHeader = new Grid();
+            wizHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            wizHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _wizardTitleText = new TextBlock { Foreground = TextPrimary, FontSize = 11, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(_wizardTitleText, 0);
+            wizHeader.Children.Add(_wizardTitleText);
+            _wizardToggleBtn = new Button
+            {
+                Content = "Hide",
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Foreground = TextMuted,
+                FontSize = 10,
+                Cursor = Cursors.Hand,
+                Padding = new Thickness(6, 1, 2, 1)
+            };
+            _wizardToggleBtn.Click += (s, e) =>
+            {
+                bool isVisible = _wizardBody.Visibility == Visibility.Visible;
+                if (isVisible) { _wizardUserCollapsed = true; _wizardUserExpanded = false; }
+                else { _wizardUserExpanded = true; _wizardUserCollapsed = false; }
+                if (_lastSnapshot != null) RenderWizard(_lastSnapshot);
+            };
+            Grid.SetColumn(_wizardToggleBtn, 1);
+            wizHeader.Children.Add(_wizardToggleBtn);
+            wizStack.Children.Add(wizHeader);
+
+            var pillGrid = new Grid { Margin = new Thickness(0, 7, 0, 0) };
+            for (int i = 0; i < 4; i++)
+            {
+                if (i > 0) pillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
+                pillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                var pill = new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(4, 3, 4, 3),
+                    Background = BrushOf("#1E293B")
+                };
+                var pt = new TextBlock
+                {
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = TextMuted,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                pill.Child = pt;
+                _wizardPills[i] = pill;
+                _wizardPillTexts[i] = pt;
+                Grid.SetColumn(pill, i * 2);
+                pillGrid.Children.Add(pill);
+            }
+            wizStack.Children.Add(pillGrid);
+
+            _wizardBody = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            _wizardStepText = new TextBlock
+            {
+                Foreground = TextMuted,
+                FontSize = 10.2,
+                TextWrapping = TextWrapping.Wrap
+            };
+            _wizardBody.Children.Add(_wizardStepText);
+
+            _wizardActions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
+            _wizRepairBtn = CreateSmallButton("Install & Repair", AccentBlue, Brushes.White);
+            _wizRepairBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizRepairBtn.Click += async (s, e) => await RunInstallOrRevertAsync(false);
+
+            _wizCopyIpBtn = CreateSmallButton("Copy IP", AccentBlue, Brushes.White);
+            _wizCopyIpBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizCopyIpBtn.Click += (s, e) => CopyCurrentUsbIp();
+
+            _wizPinBtn = CreateSmallButton("PIN Page", BrushOf("#263044"), TextPrimary);
+            _wizPinBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizPinBtn.Click += (s, e) => ApolloController.OpenApolloWebUi(true);
+
+            _wizExtendBtn = CreateSmallButton("Extend Display", AccentGreen, Brushes.White);
+            _wizExtendBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizExtendBtn.Click += async (s, e) => await OnExtendDisplayClickedAsync();
+
+            _wizScaleBtn = CreateSmallButton("Adjust Scale", BrushOf("#263044"), TextPrimary);
+            _wizScaleBtn.Click += (s, e) => ApolloController.OpenWindowsDisplaySettings();
+
+            _wizardActions.Children.Add(_wizRepairBtn);
+            _wizardActions.Children.Add(_wizCopyIpBtn);
+            _wizardActions.Children.Add(_wizPinBtn);
+            _wizardActions.Children.Add(_wizExtendBtn);
+            _wizardActions.Children.Add(_wizScaleBtn);
+            _wizardBody.Children.Add(_wizardActions);
+
+            wizStack.Children.Add(_wizardBody);
+            _wizardCard.Child = wizStack;
+            Grid.SetRow(_wizardCard, 3);
+            rootStack.Children.Add(_wizardCard);
+
+            // === 4. HERO ACTION CARD ===
             var heroCard = new Border
             {
                 Margin = new Thickness(0, 0, 0, 10),
@@ -465,7 +670,7 @@ namespace TetherDisplay.UI
             heroStack.Children.Add(_startupCheck);
 
             heroCard.Child = heroStack;
-            Grid.SetRow(heroCard, 2);
+            Grid.SetRow(heroCard, 4);
             rootStack.Children.Add(heroCard);
 
             // === 3. 2x2 LIVE TELEMETRY GRID ===
@@ -489,7 +694,7 @@ namespace TetherDisplay.UI
             var c4 = CreateTelemetryCard(out _cardHealthLbl, out _cardHealthMain, out _cardHealthSub);
             Grid.SetRow(c4, 2); Grid.SetColumn(c4, 2); grid.Children.Add(c4);
 
-            Grid.SetRow(grid, 3);
+            Grid.SetRow(grid, 5);
             rootStack.Children.Add(grid);
 
             // === 4. QUICK TOOLS ===
@@ -539,7 +744,7 @@ namespace TetherDisplay.UI
             Grid.SetRow(_revertBtn, 4); Grid.SetColumn(_revertBtn, 0); Grid.SetColumnSpan(_revertBtn, 3);
             toolsGrid.Children.Add(_revertBtn);
 
-            Grid.SetRow(toolsGrid, 4);
+            Grid.SetRow(toolsGrid, 6);
             rootStack.Children.Add(toolsGrid);
 
             // === 5. LIVE ACTIVITY LOG ===
@@ -585,7 +790,7 @@ namespace TetherDisplay.UI
             logDock.Children.Add(_logBox);
             logBorder.Child = logDock;
 
-            Grid.SetRow(logBorder, 5);
+            Grid.SetRow(logBorder, 7);
             rootStack.Children.Add(logBorder);
 
             outerBorder.Child = rootStack;
@@ -800,6 +1005,7 @@ namespace TetherDisplay.UI
                 PrimaryDisplay = primary,
                 ApolloVirtualDisplay = apolloVirtual,
                 OtherPhysicalDisplays = otherPhysical,
+                Topology = DisplayMonitor.GetCurrentTopology(),
                 UsbNetwork = usbNet,
                 Android = android,
                 Apollo = _apollo.Inspect()
@@ -1042,6 +1248,206 @@ namespace TetherDisplay.UI
                 ? string.Format("TetherDisplay - {0}x{1} {2}Hz", s.ApolloVirtualDisplay.Width, s.ApolloVirtualDisplay.Height, s.ApolloVirtualDisplay.RefreshRateHz)
                 : (s.UsbNetwork.Found ? "TetherDisplay - " + s.UsbNetwork.IpAddress : "TetherDisplay");
             _tray.UpdateState(canStop, hasWarning, tip, _settings.WatchdogEnabled, adbOn);
+
+            RenderWizard(s);
+        }
+
+        private void RenderWizard(SystemSnapshot s)
+        {
+            if (s == null) return;
+            bool step1Ok = s.Apollo != null && s.Apollo.Installed && s.Apollo.Running && s.Apollo.InstantDisconnectConfigured;
+            bool step2Ok = s.UsbNetwork != null && s.UsbNetwork.Found && !s.UsbNetwork.IsApipa &&
+                           !s.UsbNetwork.MultipleAdaptersDetected && !string.IsNullOrEmpty(s.UsbNetwork.IpAddress);
+            bool step3Ok = s.IsAndroidSessionActive;
+            var allPhysDisplays = new System.Collections.Generic.List<DisplayInfo>();
+            if (s.PrimaryDisplay != null) allPhysDisplays.Add(s.PrimaryDisplay);
+            if (s.ApolloVirtualDisplay != null) allPhysDisplays.Add(s.ApolloVirtualDisplay);
+            if (s.OtherPhysicalDisplays != null) allPhysDisplays.AddRange(s.OtherPhysicalDisplays);
+            bool step4Ok = step3Ok && s.IsApolloExtended && DisplayMonitor.IsApolloIndependentOfAllPhysical(allPhysDisplays);
+            bool allOk = step1Ok && step2Ok && step3Ok && step4Ok;
+
+            bool[] done = { step1Ok, step2Ok, step3Ok, step4Ok };
+            int activeIdx = !step1Ok ? 0 : (!step2Ok ? 1 : (!step3Ok ? 2 : (!step4Ok ? 3 : -1)));
+
+            for (int i = 0; i < 4; i++)
+            {
+                if (done[i])
+                {
+                    _wizardPills[i].Background = BrushOf("#064E3B");
+                    _wizardPillTexts[i].Foreground = BrushOf("#6EE7B7");
+                }
+                else if (i == activeIdx)
+                {
+                    _wizardPills[i].Background = AccentAmberBg;
+                    _wizardPillTexts[i].Foreground = BrushOf("#FCD34D");
+                }
+                else
+                {
+                    _wizardPills[i].Background = BrushOf("#1E293B");
+                    _wizardPillTexts[i].Foreground = TextMuted;
+                }
+            }
+
+            bool showBody = allOk ? _wizardUserExpanded : !_wizardUserCollapsed;
+            _wizardBody.Visibility = showBody ? Visibility.Visible : Visibility.Collapsed;
+            _wizardToggleBtn.Content = showBody ? Strings.T("wiz_toggle_hide") : Strings.T("wiz_toggle_show");
+
+            _wizRepairBtn.Visibility = Visibility.Collapsed;
+            _wizCopyIpBtn.Visibility = Visibility.Collapsed;
+            _wizPinBtn.Visibility = Visibility.Collapsed;
+            _wizExtendBtn.Visibility = Visibility.Collapsed;
+            _wizScaleBtn.Visibility = Visibility.Collapsed;
+
+            if (activeIdx == 0)
+            {
+                _wizardStepText.Text = Strings.T("wiz_step1_msg");
+                _wizRepairBtn.Visibility = Visibility.Visible;
+            }
+            else if (activeIdx == 1)
+            {
+                _wizardStepText.Text = (s.UsbNetwork != null && s.UsbNetwork.MultipleAdaptersDetected)
+                    ? Strings.T("wiz_step2_multi")
+                    : Strings.T("wiz_step2_msg");
+            }
+            else if (activeIdx == 2)
+            {
+                string ip = (s.UsbNetwork != null && !string.IsNullOrEmpty(s.UsbNetwork.IpAddress)) ? s.UsbNetwork.IpAddress : "";
+                _wizardStepText.Text = !string.IsNullOrEmpty(ip)
+                    ? Strings.F("wiz_step3_fmt", ip)
+                    : Strings.T("wiz_step3_wait");
+                _wizCopyIpBtn.Visibility = !string.IsNullOrEmpty(ip) ? Visibility.Visible : Visibility.Collapsed;
+                _wizPinBtn.Visibility = Visibility.Visible;
+            }
+            else if (activeIdx == 3)
+            {
+                _wizardStepText.Text = Strings.T("wiz_step4_msg");
+                _wizExtendBtn.Visibility = Visibility.Visible;
+                _wizScaleBtn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _wizardStepText.Text = Strings.T("wiz_done");
+                _wizScaleBtn.Visibility = Visibility.Visible;
+            }
+            _wizardActions.Visibility =
+                (_wizRepairBtn.Visibility == Visibility.Visible ||
+                 _wizCopyIpBtn.Visibility == Visibility.Visible ||
+                 _wizPinBtn.Visibility == Visibility.Visible ||
+                 _wizExtendBtn.Visibility == Visibility.Visible ||
+                 _wizScaleBtn.Visibility == Visibility.Visible)
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void CopyCurrentUsbIp()
+        {
+            if (_lastSnapshot == null || _lastSnapshot.UsbNetwork == null || string.IsNullOrEmpty(_lastSnapshot.UsbNetwork.IpAddress))
+            {
+                AppendLog(Strings.T("val_enable_tether"));
+                return;
+            }
+            string ip = _lastSnapshot.UsbNetwork.IpAddress;
+            bool copied = false;
+            try
+            {
+                Clipboard.SetText(ip);
+                copied = true;
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[WARN] Clipboard error: " + ex.Message);
+            }
+            AppendLog(copied ? Strings.F("log_safe_copied_fmt", ip) : ("USB IP: " + ip));
+        }
+
+        private async Task OnExtendDisplayClickedAsync()
+        {
+            _wizExtendBtn.IsEnabled = false;
+            try
+            {
+                DisplayLayoutSnapshot prevSnap = null;
+                var res = await Task.Run(() => DisplayMonitor.TryExtendApolloDisplay(out prevSnap));
+                AppendLog((res.Success ? "[OK] " : "[WARN] ") + res.Message);
+                if (res.Success && prevSnap != null)
+                {
+                    _pendingDisplaySnapshot = prevSnap;
+                    _extendDeadlineUtc = DateTime.UtcNow.AddSeconds(15);
+                    _extendCountdownSec = 15;
+                    _keepRevertText.Text = Strings.F("wiz_keep_fmt", _extendCountdownSec);
+                    _keepRevertBanner.Visibility = Visibility.Visible;
+                    _extendConfirmTimer.Start();
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[ERR] Extend failed: " + ex.Message);
+            }
+            finally
+            {
+                _wizExtendBtn.IsEnabled = true;
+            }
+            await RefreshStatusAsync();
+        }
+
+        private void OnExtendConfirmTick()
+        {
+            if (_pendingDisplaySnapshot == null)
+            {
+                _extendConfirmTimer.Stop();
+                _keepRevertBanner.Visibility = Visibility.Collapsed;
+                return;
+            }
+            int remaining = (int)Math.Ceiling((_extendDeadlineUtc - DateTime.UtcNow).TotalSeconds);
+            if (remaining <= 0)
+            {
+                RevertExtendedDisplay();
+            }
+            else
+            {
+                _extendCountdownSec = remaining;
+                _keepRevertText.Text = Strings.F("wiz_keep_fmt", _extendCountdownSec);
+            }
+        }
+
+        private void ConfirmKeepExtendedDisplay()
+        {
+            if (_pendingDisplaySnapshot == null) return;
+            if (DateTime.UtcNow >= _extendDeadlineUtc)
+            {
+                RevertExtendedDisplay();
+                return;
+            }
+            _extendConfirmTimer.Stop();
+            _pendingDisplaySnapshot = null;
+            _extendDeadlineUtc = DateTime.MinValue;
+            _keepRevertBanner.Visibility = Visibility.Collapsed;
+            AppendLog(Strings.T("wiz_kept_log"));
+        }
+
+        private void RevertExtendedDisplay()
+        {
+            _extendConfirmTimer.Stop();
+            var snap = _pendingDisplaySnapshot;
+            if (snap == null)
+            {
+                _keepRevertBanner.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var res = DisplayMonitor.RestoreDisplaySnapshot(snap);
+            if (res.Success)
+            {
+                _pendingDisplaySnapshot = null;
+                _extendDeadlineUtc = DateTime.MinValue;
+                _keepRevertBanner.Visibility = Visibility.Collapsed;
+                AppendLog(Strings.T("wiz_reverted_log"));
+            }
+            else
+            {
+                _keepRevertText.Text = (Strings.CurrentLang == "tr"
+                    ? "Geri yükleme başarısız — tekrar deneyin: "
+                    : "Restore failed — retry: ") + res.Message;
+                _keepRevertBanner.Visibility = Visibility.Visible;
+                AppendLog("[WARN] " + res.Message);
+            }
         }
 
         private async Task<bool> OnHeroToggleClickedAsync(bool fromWatchdog = false)

@@ -11,7 +11,7 @@
 
 ### Third-party dependency verification
 
-Official `TetherDisplay` releases ship with a curated [`dependency-hashes.json`](dependency-hashes.json) pinning tested official **Apollo** and **Artemis** releases by SHA-256 (`PlatformTools`/ADB remains optional unless you add a trusted pin or install it separately). Files already present in `downloads` require the same verification as new downloads. You can omit `Url` for a file you already placed in `downloads`, and if an upstream asset changes, verification fails closed rather than silently accepting it.
+Official `TetherDisplay` releases ship with a curated [`dependency-hashes.json`](dependency-hashes.json) pinning tested official **Apollo** and **Artemis** releases by SHA-256 (`PlatformTools`/ADB remains optional unless you add a trusted pin or install it separately). The Windows installer (`TetherDisplay-Setup.exe`) protects the manifest under `Program Files\TetherDisplay`; if you extract the portable ZIP into a user-writable folder, the manifest does not receive the same administrator-only write protection. Managed downloads are stored per user in `%LOCALAPPDATA%\TetherDisplay\downloads` (never written into `Program Files\TetherDisplay`); when launching the elevated Apollo installer, `scripts/install.ps1` copies it into a fresh Administrators/SYSTEM-only staging directory under `%ProgramData%`, re-verifies its SHA-256 against the protected manifest, and deletes the staged copy afterward. Files already present in the cache require the same verification as new downloads, and if an upstream asset changes, verification fails closed rather than silently accepting it.
 
 ```json
 {

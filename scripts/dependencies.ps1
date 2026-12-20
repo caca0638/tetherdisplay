@@ -1,3 +1,7 @@
+function Get-ManagedDownloadsDir {
+    return (Join-Path (Join-Path $env:LOCALAPPDATA "TetherDisplay") "downloads")
+}
+
 function Get-DependencyPin($name) {
     $manifestPath = Join-Path $rootDir "dependency-hashes.json"
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { return $null }
@@ -19,7 +23,8 @@ function Get-DependencyPin($name) {
 function Get-VerifiedDependencyFile($name, [switch]$Download) {
     $pin = Get-DependencyPin $name
     if (-not $pin) { return $null }
-    $path = Join-Path $dlDir $pin.File
+    $downloads = if ($dlDir) { $dlDir } else { Get-ManagedDownloadsDir }
+    $path = Join-Path $downloads $pin.File
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         if ((Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -eq $pin.Sha256) { return $path }
         throw "SHA-256 mismatch for $($pin.File). Replace the cached file with a trusted copy."
@@ -30,7 +35,8 @@ function Get-VerifiedDependencyFile($name, [switch]$Download) {
     if (-not $uri.IsAbsoluteUri -or $uri.Scheme -ne "https") {
         throw "Dependency URL for $name must use HTTPS."
     }
-    $tempPath = Join-Path $dlDir ([guid]::NewGuid().ToString("N") + ".download")
+    [void][IO.Directory]::CreateDirectory($downloads)
+    $tempPath = Join-Path $downloads ([guid]::NewGuid().ToString("N") + ".download")
     try {
         Invoke-WebRequest -Uri $uri -OutFile $tempPath -UseBasicParsing -ErrorAction Stop
         if ((Get-FileHash -LiteralPath $tempPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne $pin.Sha256) {
@@ -47,11 +53,20 @@ function Get-VerifiedPlatformTools([switch]$Install) {
     $zipPath = Get-VerifiedDependencyFile "PlatformTools" -Download:$Install
     if (-not $zipPath) { return $null }
 
+    Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
     Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
-    $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+    $archiveStream = [IO.File]::OpenRead($zipPath)
     $hash = [System.Security.Cryptography.SHA256]::Create()
-    $adbDir = Join-Path $dlDir "platform-tools"
+    $downloads = if ($dlDir) { $dlDir } else { Get-ManagedDownloadsDir }
+    $adbDir = Join-Path $downloads "platform-tools"
+    $zip = $null
     try {
+        $expectedArchiveHash = (Get-DependencyPin "PlatformTools").Sha256
+        if ([BitConverter]::ToString($hash.ComputeHash($archiveStream)).Replace("-", "") -ne $expectedArchiveHash) {
+            throw "Platform-Tools SHA-256 mismatch before opening the archive."
+        }
+        $archiveStream.Position = 0
+        $zip = New-Object System.IO.Compression.ZipArchive($archiveStream, [IO.Compression.ZipArchiveMode]::Read, $true)
         if ($Install) { [void][System.IO.Directory]::CreateDirectory($adbDir) }
         foreach ($file in "AdbWinApi.dll", "AdbWinUsbApi.dll", "adb.exe") {
             $entries = @($zip.Entries | Where-Object { $_.FullName.Replace('\', '/') -ieq "platform-tools/$file" })
@@ -69,14 +84,24 @@ function Get-VerifiedPlatformTools([switch]$Install) {
                 continue
             }
             if (-not $Install) { throw "Missing or modified Platform-Tools file: $path" }
-            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path, $true)
-            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) {
-                throw "Could not verify the extracted Platform-Tools file: $path"
+            if (Test-Path -LiteralPath $path) {
+                throw "Modified Platform-Tools file: $path. Move it out of the cache and run repair again."
+            }
+            $tempPath = Join-Path $adbDir ([guid]::NewGuid().ToString("N") + ".download")
+            try {
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $tempPath, $false)
+                if ((Get-FileHash -LiteralPath $tempPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) {
+                    throw "Could not verify the extracted Platform-Tools file: $path"
+                }
+                [IO.File]::Move($tempPath, $path)
+            } finally {
+                if ([IO.File]::Exists($tempPath)) { [IO.File]::Delete($tempPath) }
             }
         }
         return (Join-Path $adbDir "adb.exe")
     } finally {
+        if ($zip) { $zip.Dispose() }
         $hash.Dispose()
-        $zip.Dispose()
+        $archiveStream.Dispose()
     }
 }

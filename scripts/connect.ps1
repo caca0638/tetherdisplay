@@ -23,6 +23,7 @@ param(
     [switch]$AutoAdb,
     [string]$Serial = "",
     [string]$AdapterName = "",
+    [string]$DownloadsPath = "",
     [switch]$NonInteractive,
     [switch]$NoPause
 )
@@ -30,8 +31,9 @@ param(
 $ErrorActionPreference = "Continue"
 $scriptDir = Split-Path -Parent $PSCommandPath
 $rootDir   = Split-Path -Parent $scriptDir
-$dlDir     = Join-Path $rootDir "downloads"
 . (Join-Path $scriptDir "dependencies.ps1")
+$dlDir = if ([string]::IsNullOrWhiteSpace($DownloadsPath)) { Get-ManagedDownloadsDir } else { $DownloadsPath }
+$dlDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dlDir)
 
 $settingsDir        = Join-Path $env:LOCALAPPDATA "TetherDisplay"
 $settingsPath       = Join-Path $settingsDir "settings.ini"

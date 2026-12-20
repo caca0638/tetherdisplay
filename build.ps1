@@ -2,10 +2,12 @@
 .SYNOPSIS
     Compiles TetherDisplay.exe using Windows built-in C# compiler (zero external SDK required).
     Use -Package to build dist\TetherDisplay-win-x64.zip with the full directory structure.
+    Use -Installer to build dist\TetherDisplay-Setup.exe with Inno Setup.
 #>
 [CmdletBinding()]
 param(
-    [switch]$Package
+    [switch]$Package,
+    [switch]$Installer
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,6 +16,25 @@ $rootDir = Split-Path -Parent $PSCommandPath
 $csc     = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $wpfDir  = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
 $outExe  = Join-Path $rootDir "TetherDisplay.exe"
+$distDir = Join-Path $rootDir "dist"
+
+function Find-InnoSetupCompiler {
+    $command = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { return $command.Source }
+    $locations = @(${env:ProgramFiles(x86)}, $env:ProgramFiles)
+    if ($env:LOCALAPPDATA) { $locations += Join-Path $env:LOCALAPPDATA "Programs" }
+    foreach ($base in ($locations | Where-Object { $_ } | Select-Object -Unique)) {
+        foreach ($version in "7", "6") {
+            $candidate = Join-Path $base "Inno Setup $version\ISCC.exe"
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
+    }
+}
+
+if ($Installer) {
+    $iscc = Find-InnoSetupCompiler
+    if (-not $iscc) { throw "ISCC.exe was not found. Install Inno Setup 6.3 or newer, or add ISCC.exe to PATH." }
+}
 
 if (-not (Test-Path $csc)) {
     throw "Windows built-in C# compiler not found at $csc"
@@ -68,14 +89,12 @@ if ($LASTEXITCODE -ne 0) {
 $fi = Get-Item $outExe
 Write-Host "[OK] Built $($fi.Name) ($([math]::Round($fi.Length / 1KB, 1)) KB)" -ForegroundColor Green
 
-if ($Package) {
-    $distDir    = Join-Path $rootDir "dist"
-    $stageDir   = Join-Path $distDir "stage"
-    $zipPath    = Join-Path $distDir "TetherDisplay-win-x64.zip"
-    $sumsPath   = Join-Path $distDir "SHA256SUMS.txt"
+$artifacts = @($outExe)
+if ($Package -or $Installer) { [void][IO.Directory]::CreateDirectory($distDir) }
 
-    if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
-    if (Test-Path $zipPath)  { Remove-Item $zipPath -Force }
+if ($Package) {
+    $stageDir   = Join-Path $distDir ("stage-" + [guid]::NewGuid().ToString("N"))
+    $zipPath    = Join-Path $distDir "TetherDisplay-win-x64.zip"
     New-Item -ItemType Directory -Path (Join-Path $stageDir "scripts") -Force | Out-Null
 
     $rootFiles = @(
@@ -101,16 +120,37 @@ if ($Package) {
     }
 
     Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -Force
-    Remove-Item $stageDir -Recurse -Force
-
-    $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
-    $exeHash = (Get-FileHash -Path $outExe -Algorithm SHA256).Hash.ToLower()
-    @(
-        "$zipHash  TetherDisplay-win-x64.zip"
-        "$exeHash  TetherDisplay.exe"
-    ) | Set-Content -Path $sumsPath -Encoding ASCII
+    $stage = Get-Item -LiteralPath $stageDir
+    if ($stage.Parent.FullName -ne [IO.Path]::GetFullPath($distDir) -or ($stage.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected package staging directory: $stageDir"
+    }
+    Remove-Item -LiteralPath $stage.FullName -Recurse -Force
+    $artifacts += $zipPath
 
     $zfi = Get-Item $zipPath
     Write-Host "[OK] Packaged $($zfi.Name) ($([math]::Round($zfi.Length / 1KB, 1)) KB)" -ForegroundColor Green
+}
+
+if ($Installer) {
+    $setupPath = Join-Path $distDir "TetherDisplay-Setup.exe"
+    $issPath = Join-Path $rootDir "installer\TetherDisplay.iss"
+    $compilerArgs = @("/O$distDir", "/FTetherDisplay-Setup")
+    if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+        $compilerArgs += "/DAppVersion=$($Matches[1])"
+    }
+    & $iscc @compilerArgs $issPath
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
+        throw "Inno Setup did not produce TetherDisplay-Setup.exe (exit $LASTEXITCODE)."
+    }
+    $artifacts += $setupPath
+    Write-Host "[OK] Built $setupPath" -ForegroundColor Green
+}
+
+if ($Package -or $Installer) {
+    $sumsPath = Join-Path $distDir "SHA256SUMS.txt"
+    $artifacts | ForEach-Object {
+        $hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $(Split-Path -Leaf $_)"
+    } | Set-Content -LiteralPath $sumsPath -Encoding ASCII
     Write-Host "[OK] SHA256SUMS.txt written to $sumsPath" -ForegroundColor Green
 }

@@ -17,6 +17,7 @@ param(
     [string]$Encoder = "auto",
     [string]$AdapterName = "",
     [string]$UserBackupPath = "",
+    [string]$DownloadsPath = "",
     [switch]$SkipAmoledProtection,
     [switch]$SkipUserPrefs,
     [switch]$ApplyUserPrefs,
@@ -33,10 +34,13 @@ param(
 $ErrorActionPreference = "Continue"
 $scriptDir = Split-Path -Parent $PSCommandPath
 $rootDir   = Split-Path -Parent $scriptDir
-$dlDir     = Join-Path $rootDir "downloads"
 . (Join-Path $scriptDir "dependencies.ps1")
+$dlDir = if ([string]::IsNullOrWhiteSpace($DownloadsPath)) { Get-ManagedDownloadsDir } else { $DownloadsPath }
+$dlDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dlDir)
 
 $machineStateDir = Join-Path $env:ProgramData "TetherDisplay"
+$apolloDir       = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Apollo"
+$apolloConfigDir = Join-Path $apolloDir "config"
 $machineBackup   = Join-Path $machineStateDir "install-backup.json"
 $legacyMachineBackup = Join-Path (Join-Path $env:ProgramData "AndroidUsbDisplay") "install-backup.json"
 $reportFile      = Join-Path $machineStateDir "last-run-report.json"
@@ -53,14 +57,70 @@ function Test-IsAdmin {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Write-JsonFile($path, $obj) {
+function Invoke-VerifiedApolloInstaller([string]$sourcePath) {
+    $pin = Get-DependencyPin "Apollo"
+    if (-not $pin) { throw "The Apollo pin is missing from dependency-hashes.json." }
+
+    # A fresh directory directly under ProgramData avoids inheriting the cache's trust.
+    $programData = [Environment]::GetFolderPath("CommonApplicationData")
+    $stagePath = Join-Path $programData ("TetherDisplay-Staging-" + [guid]::NewGuid().ToString("N"))
+    $security = New-Object System.Security.AccessControl.DirectorySecurity
+    $security.SetSecurityDescriptorSddlForm("O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    if ($PSVersionTable.PSEdition -eq "Core") {
+        $stage = [IO.FileSystemAclExtensions]::CreateDirectory($security, $stagePath)
+    } else {
+        $stage = [IO.Directory]::CreateDirectory($stagePath, $security)
+    }
+    $stageAcl = Get-Acl -LiteralPath $stage.FullName -ErrorAction Stop
+    $sidType = [System.Security.Principal.SecurityIdentifier]
+    $rules = $stageAcl.GetAccessRules($true, $true, $sidType)
+    if ($stage.FullName -ne $stagePath -or $stage.Parent.FullName -ne $programData -or
+        ($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        -not $stageAcl.AreAccessRulesProtected -or $stageAcl.GetOwner($sidType).Value -ne "S-1-5-32-544" -or
+        $rules.Count -ne 2 -or ($rules | Where-Object {
+            $_.IdentityReference.Value -notin "S-1-5-18", "S-1-5-32-544" -or
+            $_.AccessControlType -ne "Allow" -or $_.IsInherited
+        })) {
+        throw "Could not establish an Administrators/SYSTEM-only Apollo staging directory."
+    }
+
+    $stagedExe = Join-Path $stage.FullName $pin.File
+    try {
+        $source = [IO.File]::OpenRead($sourcePath)
+        try {
+            $destination = [IO.File]::Open($stagedExe, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try { $source.CopyTo($destination) } finally { $destination.Dispose() }
+        } finally {
+            $source.Dispose()
+        }
+
+        if ((Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256 -ErrorAction Stop).Hash -ne $pin.Sha256) {
+            throw "Apollo failed SHA-256 verification after staging. Run repair with a trusted cached file."
+        }
+
+        Write-Host "      Launching verified Apollo setup. Keep Virtual Display Driver selected." -ForegroundColor Cyan
+        $process = Start-Process -FilePath $stagedExe -WorkingDirectory $stage.FullName -Wait -PassThru -ErrorAction Stop
+        return $process.ExitCode
+    } finally {
+        try {
+            $stage.Refresh()
+            if ($stage.Exists -and $stage.Parent.FullName -eq $programData -and
+                $stage.FullName -eq $stagePath -and -not ($stage.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Remove-Item -LiteralPath $stage.FullName -Recurse -Force -ErrorAction Stop
+            }
+        } catch {
+            Write-Warning "Could not clean up the restricted Apollo staging directory: $($_.Exception.Message)"
+        }
+    }
+}
+
+function Write-AtomicTextFile($path, [string]$text) {
     $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
     $parent = Split-Path -Parent $path
     [void][System.IO.Directory]::CreateDirectory($parent)
-    $json = $obj | ConvertTo-Json -Depth 10
     $tempPath = Join-Path $parent ([guid]::NewGuid().ToString("N") + ".tmp")
     try {
-        [System.IO.File]::WriteAllText($tempPath, $json, $utf8NoBom)
+        [System.IO.File]::WriteAllText($tempPath, $text, $utf8NoBom)
         if ([System.IO.File]::Exists($path)) {
             [System.IO.File]::Replace($tempPath, $path, [NullString]::Value)
         } else {
@@ -69,6 +129,37 @@ function Write-JsonFile($path, $obj) {
     } finally {
         if ([System.IO.File]::Exists($tempPath)) { [System.IO.File]::Delete($tempPath) }
     }
+}
+
+function Write-JsonFile($path, $obj) {
+    Write-AtomicTextFile $path ($obj | ConvertTo-Json -Depth 10)
+}
+
+function Save-ApolloOriginals($backup) {
+    if ($backup.Apollo) {
+        Write-Host "      Reusing the original Apollo backup." -ForegroundColor Cyan
+        return
+    }
+    $originals = @{}
+    foreach ($file in "sunshine.conf", "apps.json") {
+        $sourcePath = Join-Path $apolloConfigDir $file
+        $destinationPath = Join-Path $machineStateDir "$file.orig"
+        if ([IO.File]::Exists($sourcePath) -and -not [IO.File]::Exists($destinationPath)) {
+            $tempPath = Join-Path $machineStateDir ([guid]::NewGuid().ToString("N") + ".tmp")
+            try {
+                [IO.File]::Copy($sourcePath, $tempPath)
+                [IO.File]::Move($tempPath, $destinationPath)
+            } finally {
+                if ([IO.File]::Exists($tempPath)) { [IO.File]::Delete($tempPath) }
+            }
+        }
+        $originals[$file] = if ([IO.File]::Exists($destinationPath)) { $destinationPath } else { $null }
+    }
+    $backup.Apollo = [PSCustomObject]@{
+        OriginalConfBackup = $originals["sunshine.conf"]
+        OriginalAppsBackup = $originals["apps.json"]
+    }
+    Write-JsonFile $machineBackup $backup
 }
 
 function Read-UserBackup($path) {
@@ -395,10 +486,12 @@ if ($RestoreTaskbar -or $ApplyUserPrefs) {
 # === Self-elevation if launched directly without Administrator rights ===
 if (-not (Test-IsAdmin)) {
     Write-Host "[INFO] Administrator permission is required. Requesting UAC..." -ForegroundColor Yellow
+    $quotedDownloadsPath = $dlDir -replace '(\\+)$', '$1$1'
     $argParts = @(
         "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", "`"$PSCommandPath`"",
         "-Encoder", "`"$Encoder`"",
+        "-DownloadsPath", "`"$quotedDownloadsPath`"",
         "-SkipUserPrefs"
     )
     if (-not [string]::IsNullOrWhiteSpace($AdapterName)) { $argParts += @("-AdapterName", "`"$AdapterName`"") }
@@ -561,7 +654,7 @@ if ($RevertAll) {
 
     # 4. Restore Apollo sunshine.conf & apps.json from original snapshot if present
     try {
-        $configDir = "C:\Program Files\Apollo\config"
+        $configDir = $apolloConfigDir
         if ($backup -and $backup.Apollo -and (Test-Path $configDir)) {
             $restoredApollo = @()
             if ($backup.Apollo.OriginalConfBackup) {
@@ -621,8 +714,6 @@ if (-not $existingBackup) {
     }
 }
 
-New-Item -ItemType Directory -Path $dlDir -Force | Out-Null
-
 # 1. Prepare optional, pinned automation dependencies.
 Write-Host "`n[1/7] Checking pinned Artemis and ADB dependencies..." -ForegroundColor Yellow
 foreach ($dependency in "Artemis", "PlatformTools") {
@@ -643,62 +734,83 @@ foreach ($dependency in "Artemis", "PlatformTools") {
     }
 }
 
-# 2. Install Apollo if missing
-Write-Host "`n[2/7] Checking Apollo installation..." -ForegroundColor Yellow
+# 2. Check the actual Apollo binaries and service, even after an interrupted setup.
+Write-Host "`n[2/7] Checking Apollo files and Windows service..." -ForegroundColor Yellow
+$apolloReady = $false
 try {
-    if (-not (Test-Path "C:\Program Files\Apollo\config")) {
-        $apolloExe = Get-VerifiedDependencyFile "Apollo" -Download
-        if ($apolloExe) {
-            Write-Host "      Launching Apollo setup (keep Virtual Display Driver checked)..." -ForegroundColor Cyan
-            $apProc = Start-Process -FilePath $apolloExe -Wait -PassThru -ErrorAction Stop
-            Start-Sleep -Seconds 3
-            $initSvc = Get-Service -Name "ApolloService" -ErrorAction SilentlyContinue
-            if ($initSvc -and $initSvc.Status -ne "Running") {
-                Start-Service -Name "ApolloService" -ErrorAction SilentlyContinue
-                Start-Sleep -Seconds 4
-            }
-            if (Test-Path "C:\Program Files\Apollo\config") {
-                Add-StepResult $completedSteps "ApolloInstall" "Apollo installed"
-            } else {
-                Add-StepResult $failedSteps "ApolloInstall" "Apollo setup did not create config directory (exit=$($apProc.ExitCode))"
-            }
-        } else {
-            Write-Host "[FAIL] No verified Apollo installer. Install Apollo separately or configure dependency-hashes.json." -ForegroundColor Red
-            Add-StepResult $failedSteps "ApolloInstall" "No verified Apollo installer"
+    $hostExe = Join-Path $apolloDir "sunshine.exe"
+    $serviceExe = Join-Path $apolloDir "tools\sunshinesvc.exe"
+    $service = Get-Service -Name "ApolloService" -ErrorAction SilentlyContinue
+    $hasHost = Test-Path -LiteralPath $hostExe -PathType Leaf
+    $hasServiceExe = Test-Path -LiteralPath $serviceExe -PathType Leaf
+    if ($service) {
+        $registeredService = Get-CimInstance Win32_Service -Filter "Name = 'ApolloService'" -ErrorAction Stop
+        $expectedServicePath = [regex]::Escape($serviceExe)
+        if ($registeredService.PathName -notmatch ('^\s*(?:"{0}"|{0})(?:\s|$)' -f $expectedServicePath)) {
+            throw "ApolloService is registered outside '$apolloDir'. Repair or reconfigure that Apollo installation without replacing it."
         }
-    } else {
-        Write-Host "[OK] Apollo already installed." -ForegroundColor Green
-        Add-StepResult $completedSteps "ApolloInstall" "Apollo already installed"
     }
+
+    if (-not ($hasHost -and $hasServiceExe)) {
+        if (Test-Path -LiteralPath $apolloConfigDir -PathType Container) {
+            Save-ApolloOriginals $existingBackup
+        }
+        Write-Host "      Apollo program files are missing or incomplete. Opening the verified installer." -ForegroundColor Cyan
+        $apolloExe = Get-VerifiedDependencyFile "Apollo" -Download
+        if (-not $apolloExe) { throw "No verified Apollo installer. Restore the pinned package or install Apollo separately." }
+        $installerExit = Invoke-VerifiedApolloInstaller $apolloExe
+        if ($installerExit -in 1641, 3010) { throw "Apollo setup requires a restart. Restart Windows, then run Install & Repair again." }
+        if ($installerExit -ne 0) { throw "Apollo setup exited with code $installerExit. Rerun Install & Repair when ready." }
+        if (-not (Test-Path -LiteralPath $hostExe -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $serviceExe -PathType Leaf)) {
+            throw "Apollo setup did not leave complete program files in '$apolloDir'. Check the installation location."
+        }
+        $service = Get-Service -Name "ApolloService" -ErrorAction SilentlyContinue
+    } else {
+        Write-Host "[OK] Existing Apollo program files found. Keeping the installed version." -ForegroundColor Green
+    }
+
+    if (-not $service) {
+        Write-Host "      Registering missing ApolloService from the installed service binary." -ForegroundColor Cyan
+        New-Service -Name "ApolloService" -DisplayName "Apollo Service" -BinaryPathName "`"$serviceExe`"" -StartupType Manual -ErrorAction Stop | Out-Null
+    }
+    if ((Get-Service -Name "ApolloService" -ErrorAction Stop).Status -ne "Running") {
+        Write-Host "      Starting ApolloService." -ForegroundColor Cyan
+        Start-Service -Name "ApolloService" -ErrorAction Stop
+    }
+    (Get-Service -Name "ApolloService" -ErrorAction Stop).WaitForStatus("Running", [TimeSpan]::FromSeconds(20))
+    $apolloReady = $true
+    Add-StepResult $completedSteps "ApolloInstall" "Apollo binaries are present and ApolloService started"
 } catch {
+    Write-Host "[FAIL] Apollo setup: $($_.Exception.Message)" -ForegroundColor Red
     Add-StepResult $failedSteps "ApolloInstall" $_.Exception.Message
 }
 
 # 3. Non-destructive merge of Apollo sunshine.conf & apps.json (preserves existing user keys!)
 Write-Host "`n[3/7] Updating Apollo config (preserving existing user settings)..." -ForegroundColor Yellow
-$configDir = "C:\Program Files\Apollo\config"
-if (Test-Path $configDir) {
+$configDir = $apolloConfigDir
+if ($apolloReady) {
     try {
+        [void][IO.Directory]::CreateDirectory($configDir)
         $confFile = Join-Path $configDir "sunshine.conf"
         $appsFile = Join-Path $configDir "apps.json"
 
-        # Save FIRST-EVER original backups into ProgramData (never clobbered on re-runs)
-        if (-not $existingBackup.Apollo) {
-            $origConfBak = Join-Path $machineStateDir "sunshine.conf.orig"
-            $origAppsBak = Join-Path $machineStateDir "apps.json.orig"
-            $hasOriginalConf = Test-Path -LiteralPath $confFile -PathType Leaf
-            $hasOriginalApps = Test-Path -LiteralPath $appsFile -PathType Leaf
-            if ($hasOriginalConf) { Copy-Item -LiteralPath $confFile -Destination $origConfBak -Force -ErrorAction Stop }
-            if ($hasOriginalApps) { Copy-Item -LiteralPath $appsFile -Destination $origAppsBak -Force -ErrorAction Stop }
-            $existingBackup.Apollo = [PSCustomObject]@{
-                OriginalConfBackup = if ($hasOriginalConf) { $origConfBak } else { $null }
-                OriginalAppsBackup = if ($hasOriginalApps) { $origAppsBak } else { $null }
-            }
-            Write-JsonFile $machineBackup $existingBackup
+        Save-ApolloOriginals $existingBackup
+
+        $appsJson = if (Test-Path -LiteralPath $appsFile -PathType Leaf) {
+            Get-Content -LiteralPath $appsFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        } else {
+            Write-Host "      Recovering missing apps.json with a new TetherDisplay profile." -ForegroundColor Cyan
+            [PSCustomObject]@{ env = [PSCustomObject]@{}; apps = @() }
+        }
+        if (-not $appsJson -or -not $appsJson.PSObject.Properties["apps"] -or $appsJson.apps -isnot [array]) {
+            throw "Apollo apps.json does not contain an apps array. Restore it or fix the JSON, then rerun repair."
         }
 
         # Non-destructive line-by-line merge for sunshine.conf
-        $lines = if (Test-Path $confFile) { @(Get-Content -Path $confFile -Encoding UTF8) } else { @() }
+        $lines = @(if (Test-Path -LiteralPath $confFile -PathType Leaf) {
+            Get-Content -LiteralPath $confFile -Encoding UTF8 -ErrorAction Stop
+        })
         $managedKeys = [ordered]@{
             "hevc_mode"                      = "2"
             "install_steam_audio_drivers"    = "disabled"
@@ -731,11 +843,7 @@ if (Test-Path $configDir) {
                 $lines = @($lines) + @("$k = $v")
             }
         }
-        [System.IO.File]::WriteAllLines($confFile, [string[]]$lines, $utf8NoBom)
-
         # Non-destructive merge for apps.json
-        if (Test-Path $appsFile) {
-            $appsJson = Get-Content -Path $appsFile -Raw -Encoding UTF8 | ConvertFrom-Json
             $existingApp = $appsJson.apps | Where-Object { $_.'virtual-display' -eq $true } | Select-Object -First 1
             if ($existingApp) {
                 $existingApp | Add-Member -NotePropertyName "scale-factor" -NotePropertyValue 100 -Force
@@ -764,8 +872,8 @@ if (Test-Path $configDir) {
                 $appsJson.apps = @($newApp) + @($appsJson.apps)
                 Write-Host "[OK] Added 'TetherDisplay' profile while preserving existing apps." -ForegroundColor Green
             }
-            [System.IO.File]::WriteAllText($appsFile, ($appsJson | ConvertTo-Json -Depth 10), $utf8NoBom)
-        }
+        Write-AtomicTextFile $confFile (($lines -join [Environment]::NewLine) + [Environment]::NewLine)
+        Write-JsonFile $appsFile $appsJson
         Add-StepResult $completedSteps "ApolloConfig" "Merged sunshine.conf (encrypted=$(-not $LegacyUnencrypted), ping_timeout=2500) & apps.json"
     } catch {
         Write-Host "[FAIL] Apollo config update: $($_.Exception.Message)" -ForegroundColor Red
@@ -876,25 +984,37 @@ try {
 # 6. Configure ApolloService crash recovery & restart
 Write-Host "`n[6/7] Configuring ApolloService recovery and restarting..." -ForegroundColor Yellow
 try {
-    $svc = Get-Service -Name "ApolloService" -ErrorAction SilentlyContinue
-    if ($svc) {
+    if ($apolloReady) {
         sc.exe failure ApolloService reset= 60 actions= restart/2000/restart/2000/restart/5000 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "sc.exe failed to configure ApolloService recovery (exit $LASTEXITCODE)." }
         Restart-Service -Name "ApolloService" -Force -ErrorAction Stop
-        Start-Sleep -Seconds 3
-        $svc = Get-Service -Name "ApolloService"
-        if ($svc.Status -eq "Running") {
-            Write-Host "[OK] ApolloService -> Running (2s auto-restart configured)." -ForegroundColor Green
-            Add-StepResult $completedSteps "ApolloService" "Running with 2s crash recovery"
-        } else {
-            Add-StepResult $failedSteps "ApolloService" "Service state is $($svc.Status) after restart"
-        }
+        (Get-Service -Name "ApolloService" -ErrorAction Stop).WaitForStatus("Running", [TimeSpan]::FromSeconds(20))
+        Write-Host "[OK] ApolloService -> Running (2s auto-restart configured)." -ForegroundColor Green
+        Add-StepResult $completedSteps "ApolloService" "Running with 2s crash recovery"
     } else {
         Add-StepResult $skippedSteps "ApolloService" "ApolloService not installed"
     }
 } catch {
     Write-Host "[FAIL] ApolloService restart: $($_.Exception.Message)" -ForegroundColor Red
     Add-StepResult $failedSteps "ApolloService" $_.Exception.Message
+}
+
+if ($apolloReady) {
+    try {
+        $driver = Get-CimInstance Win32_PnPEntity -Filter "PNPClass = 'Display' AND Present = TRUE" -ErrorAction Stop |
+            Where-Object { $_.HardwareID -contains "ROOT\SUDOMAKER\SUDOVDA" } |
+            Sort-Object ConfigManagerErrorCode | Select-Object -First 1
+        if (-not $driver) {
+            throw "SudoVDA is missing. Repair Apollo with Virtual Display Driver selected, then rerun Install & Repair."
+        }
+        if ($driver.ConfigManagerErrorCode -ne 0) {
+            throw "SudoVDA reports Device Manager error $($driver.ConfigManagerErrorCode). Repair the driver or restart Windows, then rerun Install & Repair."
+        }
+        Add-StepResult $completedSteps "ApolloDriver" "SudoVDA is present and reports no device error"
+    } catch {
+        Write-Host "[FAIL] $($_.Exception.Message)" -ForegroundColor Red
+        Add-StepResult $failedSteps "ApolloDriver" $_.Exception.Message
+    }
 }
 
 # 7. User AMOLED protection (if running directly as admin in same user context)
@@ -925,7 +1045,7 @@ if ($failedSteps.Count -gt 0) {
     foreach ($f in $failedSteps) { Write-Host "  - $($f.Step): $($f.Detail)" -ForegroundColor Red }
 }
 
-if (-not (Test-Path "C:\Program Files\Apollo\config\sunshine_state.json") -and $failedSteps.Count -eq 0) {
+if (-not $NoPause -and -not (Test-Path -LiteralPath (Join-Path $apolloConfigDir "sunshine_state.json")) -and $failedSteps.Count -eq 0) {
     Start-Process "https://localhost:47990"
 }
 if (-not $NoPause) {

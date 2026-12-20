@@ -2,6 +2,15 @@ using System;
 
 namespace TetherDisplay.Core
 {
+    public enum DisplayTopology
+    {
+        Unknown = 0,
+        Internal = 1,
+        Clone = 2,
+        Extend = 4,
+        External = 8
+    }
+
     public sealed class DisplayInfo
     {
         public string DeviceName { get; set; }
@@ -166,9 +175,15 @@ namespace TetherDisplay.Core
         public DisplayInfo PrimaryDisplay { get; set; }
         public DisplayInfo ApolloVirtualDisplay { get; set; }
         public System.Collections.Generic.List<DisplayInfo> OtherPhysicalDisplays { get; set; }
+        public DisplayTopology Topology { get; set; }
         public UsbNetworkStatus UsbNetwork { get; set; }
         public AndroidDeviceStatus Android { get; set; }
         public ApolloStatus Apollo { get; set; }
+
+        public bool IsApolloExtended
+        {
+            get { return DisplayMonitor.IsApolloExtended(Topology, PrimaryDisplay, ApolloVirtualDisplay); }
+        }
 
         public SystemSnapshot()
         {

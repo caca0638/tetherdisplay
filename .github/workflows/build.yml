@@ -41,19 +41,38 @@ jobs:
           }
           Write-Host "[OK] No external URL or HTTP API patterns matched in src/"
 
-      - name: Compile and package release ZIP
+      - name: Ensure Inno Setup is available
         shell: pwsh
         run: |
-          .\build.ps1 -Package
+          $inno = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue
+          if (-not $inno) {
+            $inno = foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+              if ($base) {
+                foreach ($version in "7", "6") {
+                  $path = Join-Path $base "Inno Setup $version\ISCC.exe"
+                  if (Test-Path -LiteralPath $path -PathType Leaf) { $path }
+                }
+              }
+            }
+          }
+          if (-not $inno) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Chocolatey failed to install Inno Setup (exit $LASTEXITCODE)" }
+          }
+
+      - name: Build Windows ZIP and installer
+        shell: pwsh
+        run: |
+          .\build.ps1 -Package -Installer
           if (-not (Test-Path ".\dist\TetherDisplay-win-x64.zip")) { exit 1 }
+          if (-not (Test-Path ".\dist\TetherDisplay-Setup.exe" -PathType Leaf)) { exit 1 }
           if (-not (Test-Path ".\dist\SHA256SUMS.txt")) { exit 1 }
           Get-Content ".\dist\SHA256SUMS.txt"
 
       - name: Verify ZIP extraction in clean directory
         shell: pwsh
         run: |
-          $cleanDir = Join-Path $env:RUNNER_TEMP "clean-release-verify"
-          if (Test-Path $cleanDir) { Remove-Item $cleanDir -Recurse -Force }
+          $cleanDir = Join-Path $env:RUNNER_TEMP ("clean-release-verify-" + [guid]::NewGuid().ToString("N"))
           Expand-Archive -Path ".\dist\TetherDisplay-win-x64.zip" -DestinationPath $cleanDir -Force
 
           $exePath = Join-Path $cleanDir "TetherDisplay.exe"
@@ -72,7 +91,7 @@ jobs:
             }
             $hashes[$Matches[2]] = $Matches[1]
           }
-          foreach ($file in @(".\dist\TetherDisplay-win-x64.zip", ".\TetherDisplay.exe", $exePath)) {
+          foreach ($file in @(".\dist\TetherDisplay-win-x64.zip", ".\dist\TetherDisplay-Setup.exe", ".\TetherDisplay.exe", $exePath)) {
             $expected = $hashes[(Split-Path -Leaf $file)]
             if (-not $expected -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) {
               throw "Release checksum mismatch: $file"
@@ -80,7 +99,7 @@ jobs:
           }
 
           # Launch EXE from clean directory with --verify-layout so it confirms it finds scripts/install.ps1
-          $proc = Start-Process -FilePath $exePath -ArgumentList "--verify-layout" -Wait -PassThru
+          $proc = Start-Process -FilePath $exePath -ArgumentList "--verify-layout" -WindowStyle Hidden -Wait -PassThru
           if ($proc.ExitCode -ne 0) {
             throw "TetherDisplay.exe --verify-layout failed with exit code $($proc.ExitCode)"
           }
@@ -104,7 +123,9 @@ jobs:
           name: TetherDisplay-win-x64
           path: |
             dist/TetherDisplay-win-x64.zip
+            dist/TetherDisplay-Setup.exe
             dist/SHA256SUMS.txt
+          if-no-files-found: error
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -112,5 +133,7 @@ jobs:
         with:
           files: |
             dist/TetherDisplay-win-x64.zip
+            dist/TetherDisplay-Setup.exe
             dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
           generate_release_notes: true

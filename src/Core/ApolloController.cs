@@ -219,6 +219,7 @@ namespace TetherDisplay.Core
                 "TetherDisplay",
                 "user-backup.json");
 
+            string downloadsPath = AdbClient.GetManagedDownloadsDir();
             string runId = Guid.NewGuid().ToString("N");
             DateTime startUtc = DateTime.UtcNow;
             try
@@ -226,7 +227,7 @@ namespace TetherDisplay.Core
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
-                    Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\" -SkipUserPrefs -RunId \"" + runId + "\" " + extraArgs,
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\" -SkipUserPrefs -RunId \"" + runId + "\" -DownloadsPath \"" + downloadsPath + "\" " + extraArgs,
                     Verb = "runas",
                     UseShellExecute = true
                 };

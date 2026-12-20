@@ -23,6 +23,14 @@ namespace TetherDisplay.Core
             _rootDir = rootDir;
         }
 
+        public static string GetManagedDownloadsDir()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "TetherDisplay",
+                "downloads");
+        }
+
         public string FindAdbPath()
         {
             string ignoredError;
@@ -32,7 +40,7 @@ namespace TetherDisplay.Core
         public string FindAdbPath(out string adbError)
         {
             adbError = "";
-            string managedAdb = Path.GetFullPath(Path.Combine(_rootDir, "downloads", "platform-tools", "adb.exe"));
+            string managedAdb = Path.GetFullPath(Path.Combine(GetManagedDownloadsDir(), "platform-tools", "adb.exe"));
             string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
             foreach (var dir in pathEnv.Split(';'))
             {
@@ -844,10 +852,15 @@ namespace TetherDisplay.Core
 
         public static string FindVerifiedArtemisApk(string rootDir, out string verificationError)
         {
+            return FindVerifiedArtemisApk(rootDir, GetManagedDownloadsDir(), out verificationError);
+        }
+
+        public static string FindVerifiedArtemisApk(string rootDir, string downloadsDir, out string verificationError)
+        {
             verificationError = "";
             if (string.IsNullOrWhiteSpace(rootDir)) return null;
 
-            string dlDir = Path.Combine(rootDir, "downloads");
+            string dlDir = string.IsNullOrWhiteSpace(downloadsDir) ? GetManagedDownloadsDir() : downloadsDir;
             string pinError;
             var pin = ReadDependencyPin(rootDir, "Artemis", out pinError);
             if (!string.IsNullOrEmpty(pinError))
@@ -872,7 +885,7 @@ namespace TetherDisplay.Core
             string apkPath = Path.Combine(dlDir, pin.File);
             if (!File.Exists(apkPath))
             {
-                verificationError = "Pinned Artemis APK not found in downloads\\: " + pin.File;
+                verificationError = "Pinned Artemis APK not found in " + dlDir + ": " + pin.File;
                 return null;
             }
 
@@ -895,6 +908,11 @@ namespace TetherDisplay.Core
 
         public static string FindVerifiedManagedAdb(string rootDir, out string verificationError)
         {
+            return FindVerifiedManagedAdb(rootDir, GetManagedDownloadsDir(), out verificationError);
+        }
+
+        public static string FindVerifiedManagedAdb(string rootDir, string downloadsDir, out string verificationError)
+        {
             verificationError = "";
             if (string.IsNullOrWhiteSpace(rootDir)) return null;
 
@@ -907,7 +925,7 @@ namespace TetherDisplay.Core
             }
             if (pin == null) return null;
 
-            string dlDir = Path.Combine(rootDir, "downloads");
+            string dlDir = string.IsNullOrWhiteSpace(downloadsDir) ? GetManagedDownloadsDir() : downloadsDir;
             string zipPath = Path.Combine(dlDir, pin.File);
             if (!File.Exists(zipPath)) return null;
 
