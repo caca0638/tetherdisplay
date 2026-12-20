@@ -1,0 +1,12 @@
+{
+  "Apollo": {
+    "File": "Apollo-0.4.6.exe",
+    "Sha256": "42b2aefaacb3474511517a56b96ee9f0517f30ac38b5dd2fda9fd5b478f5021a",
+    "Url": "https://github.com/ClassicOldSong/Apollo/releases/download/v0.4.6/Apollo-0.4.6.exe"
+  },
+  "Artemis": {
+    "File": "artemis-nonRoot_game-release.apk",
+    "Sha256": "6735b5fdd790410ea726754235f49757fa594ef01da1e5acadf72690c9423f6c",
+    "Url": "https://github.com/ClassicOldSong/moonlight-android/releases/download/v20.2.6/artemis-nonRoot_game-release.apk"
+  }
+}

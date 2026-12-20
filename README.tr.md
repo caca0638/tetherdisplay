@@ -7,7 +7,7 @@
 
 *(Önceki adı **Android USB Display** — mevcut `AndroidUsbDisplay` ayar ve yedekleri otomatik olarak okunur.)*
 
-Görüntü motoru olarak açık kaynak **Apollo (SudoMaker Virtual Display)** + **Artemis** altyapısını kullanır; üstüne sıfır siyah terminal penceresiyle çalışan, **~140 KB** boyutunda native **C# WPF Masaüstü & Sistem Tepsisi (Tray)** uygulamasını ekler.
+**USB'yi tak, ikinci ekranı aç — yayın için internet veya Wi-Fi gerekmez.** Görüntü motoru olarak açık kaynak **Apollo (SudoMaker Virtual Display)** + **Artemis** altyapısını kullanır; üstüne sıfır siyah terminal penceresiyle çalışan, **~140 KB** boyutunda native **C# WPF Masaüstü & Sistem Tepsisi (Tray)** uygulamasını ekler.
 
 ---
 
@@ -32,7 +32,7 @@ Görüntü motoru olarak açık kaynak **Apollo (SudoMaker Virtual Display)** + 
    * Repoyu klonlayıp **`Start-TetherDisplay.bat`** dosyasına çift tıklayın (Windows'un yerleşik `csc.exe` derleyicisiyle kaynaktan derler).
 2. **Tek Seferlik Kurulum & Stabilite Onarımı:**
    * Android cihazınızı veri destekli USB kablosuyla bağlayıp **USB İnternet Paylaşımı (USB Tethering)** açın *(Wi-Fi Hotspot gerekmez; mobil veri kapalıyken de çalışır)*.
-   * **Apollo**, **Artemis (`minSdk 21`)** ve Google **ADB** bileşenlerini ayrı olarak kurun — veya SHA-256 doğrulamalı yönetilen indirme/önbellek için uygulama yanına güvenilir bir `dependency-hashes.json` dosyası ekleyin *(detaylar: [SECURITY.md](SECURITY.md) — doğrulanmamış dosyalar otomatik indirilmez veya kurulmaz)*.
+   * `TetherDisplay-win-x64.zip` paketi, resmi **[Apollo v0.4.6](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6)** ve **[Artemis v20.2.6](https://github.com/ClassicOldSong/moonlight-android/releases/tag/v20.2.6)** sürümlerini SHA-256 ile sabitleyen hazır `dependency-hashes.json` dosyasını içerir; kurulum bunları otomatik doğrulayıp indirir *(ADB isteğe bağlıdır ve varsayılan kurulumda indirilmez)*. İsterseniz aynı resmi sayfalardan elle de kurabilirsiniz *(detaylar: [SECURITY.md](SECURITY.md))*.
    * Uygulama içinden **"Kurulum & Stabilite Onarımı"** butonuna tıklayın *(UAC yalnızca kurulum ve geri alma sırasında istenir)*.
    * Apollo kurulumunda **Virtual Display Driver (SudoVDA)** işaretli kalsın.
    * Açılan `https://localhost:47990` sayfasında yerel kullanıcı adı/şifre oluşturun.

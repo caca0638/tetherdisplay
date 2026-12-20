@@ -7,7 +7,7 @@ Turn any **Android phone or tablet (Android 5.0 – 17+)** into a wired USB seco
 
 *(Formerly **Android USB Display** — existing settings and backups under `AndroidUsbDisplay` are detected and migrated automatically.)*
 
-Built as a lightweight native **C# WPF Desktop & System Tray app (~140 KB)** on top of the open-source **Apollo (SudoMaker Virtual Display)** + **Artemis** streaming engine.
+Plug in USB, open your second display — **no internet or Wi-Fi required for streaming**. Built as a lightweight native **C# WPF Desktop & System Tray app (~140 KB)** on top of the open-source **Apollo (SudoMaker Virtual Display)** + **Artemis** streaming engine.
 
 ---
 
@@ -34,7 +34,7 @@ Built as a lightweight native **C# WPF Desktop & System Tray app (~140 KB)** on 
 ### 2. One-Time Setup & Optimization
 1. Connect your Android device with a data-capable USB cable and enable **USB Tethering** *(no Wi-Fi Hotspot needed; works with mobile data off)*.
 2. Click **"Install & Stability Repair"** in the app *(UAC is requested only for setup or revert)*.
-   * Install **Apollo**, **Artemis (`minSdk 21`)**, and Google **ADB** separately — **or**, for managed SHA-256-verified downloads/caching, place a trusted `dependency-hashes.json` manifest beside the app *(see [SECURITY.md](SECURITY.md) — unverified files are never auto-downloaded or auto-installed)*.
+   * `TetherDisplay-win-x64.zip` ships with a curated `dependency-hashes.json` pinning official **[Apollo v0.4.6](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6)** and **[Artemis v20.2.6](https://github.com/ClassicOldSong/moonlight-android/releases/tag/v20.2.6)** by SHA-256, so setup verifies and downloads them automatically *(ADB stays optional and is not downloaded by default)*. You can also install them manually from those official release pages *(see [SECURITY.md](SECURITY.md))*.
    * Keep **Virtual Display Driver (SudoVDA)** selected during Apollo installation.
    * Targets only the selected USB tethering adapter, disables USB Selective Suspend, merges Apollo's virtual-display and disconnect settings (`lan_encryption_mode = 1`, `ping_timeout = 2500`), and backs up original Windows & Apollo settings for clean reversal.
 3. Create your local username/password at `https://localhost:47990`.
@@ -72,6 +72,7 @@ Achievable refresh rate (`60` / `90` / up to `120 Hz`) and bitrate (up to `150 M
 tetherdisplay/
 ├── .github/workflows/build.yml   # GitHub Actions CI, clean ZIP layout test & SHA256SUMS.txt
 ├── Start-TetherDisplay.bat       # Auto-build (if needed) and launch silently
+├── dependency-hashes.json        # Curated SHA-256 pins for verified Apollo & Artemis releases
 ├── build.ps1                     # Zero-SDK C# build + -Package ZIP packager
 ├── src/
 │   ├── Program.cs                # Single-instance Mutex, DPI, --minimized, --verify-layout

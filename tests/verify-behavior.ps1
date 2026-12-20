@@ -86,6 +86,10 @@ $csProfile = [TetherDisplay.Core.AdbClient]::FindAppProfileTapPoint([xml]$profil
 Assert-Behavior (-not $psProfile.Point -and $psProfile.IsAmbiguous -and -not $csProfile -and $ambiguous) "Duplicate profile labels require manual selection in both connectors"
 
 . (Join-Path $root "scripts\dependencies.ps1")
+$rootDir = $root
+$apolloPin = Get-DependencyPin "Apollo"
+$artemisPin = Get-DependencyPin "Artemis"
+Assert-Behavior ($apolloPin -and $apolloPin.Url -like "https://*" -and $artemisPin -and $artemisPin.Url -like "https://*") "Shipped dependency-hashes.json pins Apollo and Artemis over HTTPS"
 $rootDir = Join-Path ([IO.Path]::GetTempPath()) ("aud-dependencies-" + [guid]::NewGuid())
 $dlDir = Join-Path $rootDir "downloads"
 $adbDir = Join-Path $dlDir "platform-tools"

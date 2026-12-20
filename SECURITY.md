@@ -11,7 +11,7 @@
 
 ### Third-party dependency verification
 
-To enable managed downloads or use cached dependencies, place `dependency-hashes.json` beside the app. Use SHA-256 values from a trusted release source and protect the manifest alongside the application scripts. Files already present in `downloads` require the same verification as new downloads. You can omit `Url` for a file you already placed in `downloads`.
+Official `TetherDisplay` releases ship with a curated [`dependency-hashes.json`](dependency-hashes.json) pinning tested official **Apollo** and **Artemis** releases by SHA-256 (`PlatformTools`/ADB remains optional unless you add a trusted pin or install it separately). Files already present in `downloads` require the same verification as new downloads. You can omit `Url` for a file you already placed in `downloads`, and if an upstream asset changes, verification fails closed rather than silently accepting it.
 
 ```json
 {

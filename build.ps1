@@ -81,6 +81,7 @@ if ($Package) {
     $rootFiles = @(
         "TetherDisplay.exe",
         "Start-TetherDisplay.bat",
+        "dependency-hashes.json",
         "README.md",
         "README.tr.md",
         "SECURITY.md",
