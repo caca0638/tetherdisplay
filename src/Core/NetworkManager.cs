@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
@@ -13,7 +14,7 @@ namespace AndroidUsbDisplay.Core
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex UsbExcludeRegex = new Regex(
-            @"Realtek|Intel|ExpressVPN|TAP|TUN|WireGuard|Hyper-V|VMware|VirtualBox|Bluetooth|Loopback",
+            @"Realtek|Intel|ExpressVPN|TAP|TUN|WireGuard|Hyper-V|VMware|VirtualBox|Bluetooth|Loopback|ASIX|DisplayLink|Apple Mobile|Thunderbolt|Dock|AX88|RTL815|Surface Ethernet",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex VpnRegex = new Regex(
@@ -22,6 +23,34 @@ namespace AndroidUsbDisplay.Core
 
         public static UsbNetworkStatus Inspect()
         {
+            return Inspect(null, null);
+        }
+
+        public static bool IsSameSubnet(string localIp, string localMask, string phoneIp, int? phonePrefix)
+        {
+            IPAddress local, mask, phone;
+            if (!IPAddress.TryParse(localIp, out local) || !IPAddress.TryParse(localMask, out mask) ||
+                !IPAddress.TryParse(phoneIp, out phone) || local.AddressFamily != AddressFamily.InterNetwork ||
+                mask.AddressFamily != AddressFamily.InterNetwork || phone.AddressFamily != AddressFamily.InterNetwork) return false;
+
+            byte[] localBytes = local.GetAddressBytes();
+            byte[] maskBytes = mask.GetAddressBytes();
+            byte[] phoneBytes = phone.GetAddressBytes();
+            for (int i = 0; i < localBytes.Length; i++)
+            {
+                int difference = localBytes[i] ^ phoneBytes[i];
+                if ((difference & maskBytes[i]) != 0) return false;
+                if (phonePrefix.HasValue)
+                {
+                    int bits = Math.Max(0, Math.Min(8, phonePrefix.Value - i * 8));
+                    if ((difference >> (8 - bits)) != 0) return false;
+                }
+            }
+            return true;
+        }
+
+        public static UsbNetworkStatus Inspect(string phoneIp, int? phonePrefix)
+        {
             var status = new UsbNetworkStatus();
             try
             {
@@ -29,52 +58,110 @@ namespace AndroidUsbDisplay.Core
 
                 foreach (var ni in all)
                 {
-                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
-
-                    string desc = ni.Description ?? "";
-                    string name = ni.Name ?? "";
-
-                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ||
-                        name.IndexOf("Wi-Fi", StringComparison.OrdinalIgnoreCase) >= 0)
+                    try
                     {
-                        status.IsWifiConnected = true;
-                    }
+                        if (ni.OperationalStatus != OperationalStatus.Up) continue;
 
-                    if (VpnRegex.IsMatch(desc) || VpnRegex.IsMatch(name))
-                    {
-                        status.IsVpnActive = true;
-                        status.ActiveVpnName = desc;
-                    }
+                        string desc = ni.Description ?? "";
+                        string name = ni.Name ?? "";
 
-                    if (!status.Found && UsbIncludeRegex.IsMatch(desc) && !UsbExcludeRegex.IsMatch(desc))
-                    {
-                        status.Found = true;
-                        status.AdapterName = name;
-                        status.Description = desc;
-
-                        var ipProps = ni.GetIPProperties();
-                        var ipv4Props = ipProps.GetIPv4Properties();
-                        status.IsStaticIp = (ipv4Props != null && !ipv4Props.IsDhcpEnabled);
-                        status.HasDefaultGateway = ipProps.GatewayAddresses != null &&
-                                                   ipProps.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork &&
-                                                                                     !g.Address.ToString().Equals("0.0.0.0"));
-
-                        var v4 = ipProps.UnicastAddresses
-                            .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
-                            .Select(a => a.Address.ToString())
-                            .FirstOrDefault(ip => !ip.StartsWith("127."));
-
-                        if (!string.IsNullOrEmpty(v4))
+                        if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ||
+                            name.IndexOf("Wi-Fi", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
-                            status.IpAddress = v4;
-                            status.IsApipa = v4.StartsWith("169.254.");
+                            status.IsWifiConnected = true;
+                        }
+
+                        if (VpnRegex.IsMatch(desc) || VpnRegex.IsMatch(name))
+                        {
+                            status.IsVpnActive = true;
+                            status.ActiveVpnName = desc;
+                        }
+
+                        if (UsbIncludeRegex.IsMatch(desc) && !UsbExcludeRegex.IsMatch(desc))
+                        {
+                            var cand = new UsbAdapterCandidate
+                            {
+                                Name = name,
+                                Description = desc
+                            };
+
+                            var ipProps = ni.GetIPProperties();
+                            if (ipProps != null)
+                            {
+                                IPv4InterfaceProperties ipv4Props = null;
+                                try { ipv4Props = ipProps.GetIPv4Properties(); }
+                                catch (NetworkInformationException ex) { status.LastError = ex.Message; }
+                                cand.IsStaticIp = (ipv4Props != null && !ipv4Props.IsDhcpEnabled);
+                                cand.HasDefaultGateway = ipProps.GatewayAddresses != null &&
+                                                         ipProps.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                                                                                           !g.Address.ToString().Equals("0.0.0.0"));
+
+                                if (ipProps.UnicastAddresses != null)
+                                {
+                                    var v4 = ipProps.UnicastAddresses
+                                        .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
+                                        .Where(a => !IPAddress.IsLoopback(a.Address))
+                                        .OrderByDescending(a => IsSameSubnet(a.Address.ToString(), a.IPv4Mask.ToString(), phoneIp, phonePrefix))
+                                        .ThenBy(a => a.Address.ToString().StartsWith("169.254."))
+                                        .FirstOrDefault();
+
+                                    if (v4 != null)
+                                    {
+                                        cand.IpAddress = v4.Address.ToString();
+                                        cand.IPv4Mask = v4.IPv4Mask.ToString();
+                                        cand.IsApipa = cand.IpAddress.StartsWith("169.254.");
+                                    }
+                                }
+                            }
+
+                            status.Candidates.Add(cand);
                         }
                     }
+                    catch (Exception ex)
+                    {
+                        status.LastError = ni.Name + ": " + ex.Message;
+                    }
+                }
+
+                UsbAdapterCandidate selected = null;
+                if (status.Candidates.Count == 1)
+                {
+                    selected = status.Candidates[0];
+                }
+                else if (status.Candidates.Count > 1)
+                {
+                    if (!string.IsNullOrWhiteSpace(phoneIp))
+                    {
+                        var bySubnet = status.Candidates
+                            .Where(c => !c.IsApipa && IsSameSubnet(c.IpAddress, c.IPv4Mask, phoneIp, phonePrefix))
+                            .ToList();
+                        if (bySubnet.Count == 1)
+                        {
+                            selected = bySubnet[0];
+                        }
+                    }
+
+                    if (selected == null)
+                    {
+                        status.MultipleAdaptersDetected = true;
+                    }
+                }
+
+                if (selected != null)
+                {
+                    status.Found = true;
+                    status.AdapterName = selected.Name;
+                    status.Description = selected.Description;
+                    status.IpAddress = selected.IpAddress;
+                    status.IPv4Mask = selected.IPv4Mask;
+                    status.IsApipa = selected.IsApipa;
+                    status.IsStaticIp = selected.IsStaticIp;
+                    status.HasDefaultGateway = selected.HasDefaultGateway;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Non-fatal; return partial status
+                status.LastError = ex.Message;
             }
             return status;
         }

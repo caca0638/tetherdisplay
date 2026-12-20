@@ -25,12 +25,14 @@ namespace AndroidUsbDisplay.UI
         private readonly DispatcherTimer _pollTimer;
 
         private bool _isBusy;
+        private bool _watchdogPaused;
         private bool _isPolling;
+        private bool _refreshRequested;
         private bool _allowExit;
         private bool _suppressCheckEvents;
         private int _watchdogFailCount;
         private DateTime _watchdogNextRetryUtc = DateTime.MinValue;
-        private string _watchdogConnectedIp;
+        private string _watchdogLinkIp;
         private string _activePairingPin;
         private DateTime _pairingPinExpiresUtc;
         private DateTime _lastThermalAlertUtc = DateTime.MinValue;
@@ -156,6 +158,10 @@ namespace AndroidUsbDisplay.UI
                 if (!_pollTimer.IsEnabled)
                 {
                     AppendLog(Strings.T("log_ready"));
+                    if (!string.IsNullOrEmpty(_settings.LastError))
+                    {
+                        AppendLog("[WARN] " + _settings.LastError);
+                    }
                     await RefreshStatusAsync();
                     _pollTimer.Start();
                 }
@@ -427,10 +433,19 @@ namespace AndroidUsbDisplay.UI
             {
                 if (_suppressCheckEvents) return;
                 var sel = _devicePickerCombo.SelectedItem as AdbDeviceEntry;
-                if (sel != null && !string.Equals(_settings.SelectedDeviceSerial, sel.Serial, StringComparison.OrdinalIgnoreCase))
+                if (sel != null && !string.Equals(_settings.SelectedDeviceSerial, sel.Serial, StringComparison.Ordinal))
                 {
                     _settings.SelectedDeviceSerial = sel.Serial;
-                    _settings.Save();
+                    _watchdogPaused = false;
+                    _watchdogFailCount = 0;
+                    _watchdogNextRetryUtc = DateTime.MinValue;
+                    string saveErr;
+                    if (!_settings.Save(out saveErr))
+                    {
+                        AppendLog("[WARN] " + saveErr);
+                    }
+                    _lastSnapshot = null;
+                    _refreshRequested = true;
                     AppendLog("Pinned ADB device -> " + sel.DisplayLabel);
                     await RefreshStatusAsync();
                 }
@@ -495,9 +510,16 @@ namespace AndroidUsbDisplay.UI
             _taskbarToggleBtn = CreateToolButton("");
             _taskbarToggleBtn.Click += (s, e) =>
             {
-                bool hidden = ApolloController.ToggleSecondaryTaskbar();
-                _taskbarToggleBtn.Content = hidden ? Strings.T("btn_taskbar_hidden") : Strings.T("btn_taskbar_shown");
-                AppendLog(hidden ? "AMOLED: 2nd display taskbar hidden." : "2nd display taskbar restored.");
+                try
+                {
+                    bool hidden = ApolloController.ToggleSecondaryTaskbar();
+                    _taskbarToggleBtn.Content = hidden ? Strings.T("btn_taskbar_hidden") : Strings.T("btn_taskbar_shown");
+                    AppendLog(hidden ? "AMOLED: 2nd display taskbar hidden." : "2nd display taskbar restored.");
+                }
+                catch (Exception ex)
+                {
+                    AppendLog("[ERR] Taskbar toggle failed: " + ex.Message);
+                }
             };
             Grid.SetRow(_taskbarToggleBtn, 0); Grid.SetColumn(_taskbarToggleBtn, 2); toolsGrid.Children.Add(_taskbarToggleBtn);
 
@@ -601,25 +623,39 @@ namespace AndroidUsbDisplay.UI
             _revertBtn.IsEnabled = false;
             try
             {
-                string adapter = (_lastSnapshot != null && _lastSnapshot.UsbNetwork != null && _lastSnapshot.UsbNetwork.Found)
-                    ? _lastSnapshot.UsbNetwork.AdapterName
-                    : "";
+                string adapter = "";
+                if (!isRevert)
+                {
+                    if (_lastSnapshot != null && _lastSnapshot.UsbNetwork != null && _lastSnapshot.UsbNetwork.MultipleAdaptersDetected)
+                    {
+                        AppendLog("[WARN] Birden fazla USB ağ adaptörü algılandı — yanlış adaptörün değiştirilmemesi için gereksiz USB ağ adaptörünü çıkarın veya önce telefonunuzu ADB ile eşleştirin.");
+                        return;
+                    }
+                    adapter = (_lastSnapshot != null && _lastSnapshot.UsbNetwork != null && _lastSnapshot.UsbNetwork.Found)
+                        ? _lastSnapshot.UsbNetwork.AdapterName
+                        : "";
+                }
 
                 if (!string.IsNullOrEmpty(adapter))
                 {
-                    AppendLog((isRevert ? "Revert" : "Install/Repair") + " -> Adapter: " + adapter);
+                    AppendLog("Install/Repair -> Adapter: " + adapter);
+                }
+                else if (isRevert)
+                {
+                    AppendLog("Revert -> Restoring all backed-up adapters by GUID...");
                 }
 
                 var res = await Task.Run(() => isRevert
-                    ? _apollo.RunRevertAllElevated(adapter)
+                    ? _apollo.RunRevertAllElevated()
                     : _apollo.RunInstallAndRepairElevated(adapter));
 
                 AppendLog((res.Success ? "[OK] " : "[INFO/FAIL] ") + res.Message);
 
                 if (isRevert && res.Success)
                 {
-                    _settings.StartWithWindows = false;
+                    _settings.StartWithWindows = AppSettings.IsStartWithWindowsEnabled();
                     _settings.LastSyncedIp = "";
+                    _settings.LastSyncedTarget = "";
                     _settings.Save();
                     SyncSettingsToCheckboxes();
                 }
@@ -653,12 +689,22 @@ namespace AndroidUsbDisplay.UI
 
         private async Task RefreshStatusAsync()
         {
-            if (_isPolling) return;
+            if (_isPolling)
+            {
+                _refreshRequested = true;
+                return;
+            }
             _isPolling = true;
             try
             {
                 bool allowAdb = _settings.AutoAdbEnabled;
-                var snap = await Task.Run(() => CaptureSnapshot(allowAdb));
+                string selectedSerial = _settings.SelectedDeviceSerial;
+                var snap = await Task.Run(() => CaptureSnapshot(allowAdb, selectedSerial));
+                if (allowAdb != _settings.AutoAdbEnabled || !string.Equals(selectedSerial, _settings.SelectedDeviceSerial, StringComparison.Ordinal))
+                {
+                    _refreshRequested = true;
+                    return;
+                }
                 _lastSnapshot = snap;
                 RenderSnapshot(snap);
 
@@ -675,35 +721,38 @@ namespace AndroidUsbDisplay.UI
                 }
 
                 // Controlled Watchdog retry with backoff (15s, 30s, 60s; max 3 attempts; resets on unplug!)
-                if (_settings.AutoAdbEnabled && _settings.WatchdogEnabled && !_isBusy)
+                bool pairingPinActive = !string.IsNullOrEmpty(_activePairingPin) && DateTime.UtcNow < _pairingPinExpiresUtc;
+                if (_settings.AutoAdbEnabled && _settings.WatchdogEnabled && !_isBusy && !pairingPinActive)
                 {
                     string curIp = (snap.UsbNetwork != null && snap.UsbNetwork.Found && !snap.UsbNetwork.IsApipa)
                         ? snap.UsbNetwork.IpAddress : null;
 
-                    if (string.IsNullOrEmpty(curIp))
+                    if (curIp != _watchdogLinkIp)
                     {
-                        if (!string.IsNullOrEmpty(_watchdogConnectedIp) || _watchdogFailCount > 0)
-                        {
-                            _watchdogConnectedIp = null;
-                            _watchdogFailCount = 0;
-                            _watchdogNextRetryUtc = DateTime.MinValue;
-                            AppendLog("[Watchdog] USB disconnected (retry state reset).");
-                        }
+                        _watchdogLinkIp = curIp;
+                        _watchdogPaused = false;
+                        _watchdogFailCount = 0;
+                        _watchdogNextRetryUtc = DateTime.MinValue;
                     }
-                    else if (!snap.IsAndroidSessionActive && !snap.IsStaleVirtualDisplay && !snap.IsSubnetMismatch &&
+                    if (snap.IsAndroidSessionActive)
+                    {
+                        _watchdogFailCount = 0;
+                        _watchdogNextRetryUtc = DateTime.MinValue;
+                    }
+                    else if (!string.IsNullOrEmpty(curIp) && !_watchdogPaused && !snap.IsStaleVirtualDisplay && !snap.IsSubnetMismatch &&
                              snap.Apollo.Running && snap.Android.Connected && !snap.Android.SelectionRequired)
                     {
-                        if (curIp != _watchdogConnectedIp && _watchdogFailCount < 3 && DateTime.UtcNow >= _watchdogNextRetryUtc)
+                        if (_watchdogFailCount < 3 && DateTime.UtcNow >= _watchdogNextRetryUtc)
                         {
                             AppendLog("[Watchdog] USB -> " + curIp);
-                            bool connectedOk = await OnHeroToggleClickedAsync();
+                            bool connectedOk = await OnHeroToggleClickedAsync(true);
+                            bool pinDialogShown = !string.IsNullOrEmpty(_activePairingPin) && DateTime.UtcNow < _pairingPinExpiresUtc;
                             if (connectedOk)
                             {
-                                _watchdogConnectedIp = curIp;
                                 _watchdogFailCount = 0;
                                 _watchdogNextRetryUtc = DateTime.MinValue;
                             }
-                            else
+                            else if (!pinDialogShown && !_watchdogPaused)
                             {
                                 _watchdogFailCount++;
                                 if (_watchdogFailCount < 3)
@@ -728,23 +777,31 @@ namespace AndroidUsbDisplay.UI
             finally
             {
                 _isPolling = false;
+                if (_refreshRequested)
+                {
+                    _refreshRequested = false;
+                    var ignored = Dispatcher.BeginInvoke(new Action(async () => await RefreshStatusAsync()));
+                }
             }
         }
 
-        private SystemSnapshot CaptureSnapshot(bool allowAdb)
+        private SystemSnapshot CaptureSnapshot(bool allowAdb, string selectedSerial = null)
         {
             var displays = DisplayMonitor.GetActiveDisplays();
             DisplayInfo primary, apolloVirtual;
             System.Collections.Generic.List<DisplayInfo> otherPhysical;
             DisplayMonitor.ClassifyDisplays(displays, out primary, out apolloVirtual, out otherPhysical);
 
+            var android = _adb.InspectDevice(allowAdb, selectedSerial ?? _settings.SelectedDeviceSerial);
+            var usbNet = NetworkManager.Inspect(android.PhoneUsbIp, android.PhoneUsbPrefixLength);
+
             return new SystemSnapshot
             {
                 PrimaryDisplay = primary,
                 ApolloVirtualDisplay = apolloVirtual,
                 OtherPhysicalDisplays = otherPhysical,
-                UsbNetwork = NetworkManager.Inspect(),
-                Android = _adb.InspectDevice(allowAdb, _settings.SelectedDeviceSerial),
+                UsbNetwork = usbNet,
+                Android = android,
                 Apollo = _apollo.Inspect()
             };
         }
@@ -855,6 +912,14 @@ namespace AndroidUsbDisplay.UI
                 string gwNote = s.UsbNetwork.HasDefaultGateway ? Strings.T("val_has_gw") : Strings.T("val_no_gw");
                 _cardUsbSub.Text = mode + " · " + gwNote;
             }
+            else if (s.UsbNetwork.MultipleAdaptersDetected)
+            {
+                _cardUsbMain.Text = Strings.CurrentLang == "tr" ? "Çoklu USB Adaptör" : "Multiple USB Adapters";
+                _cardUsbMain.Foreground = AccentAmber;
+                _cardUsbSub.Text = Strings.CurrentLang == "tr"
+                    ? string.Format("{0} aday — hedefi netleştirin", s.UsbNetwork.Candidates.Count)
+                    : string.Format("{0} candidates — narrow target", s.UsbNetwork.Candidates.Count);
+            }
             else if (s.UsbNetwork.Found && s.UsbNetwork.IsApipa)
             {
                 _cardUsbMain.Text = Strings.T("val_apipa");
@@ -868,8 +933,10 @@ namespace AndroidUsbDisplay.UI
                 _cardUsbSub.Text = Strings.T("val_enable_tether");
             }
 
-            // Update multi-device ADB picker cleanly
-            if (adbOn && s.Android.AvailableDevices != null && s.Android.AvailableDevices.Count > 1)
+            _cardUsbSub.ToolTip = s.UsbNetwork.LastError;
+
+            // Expose the device picker when the selected phone is missing or several devices are present.
+            if (adbOn && s.Android.AvailableDevices != null && (s.Android.AvailableDevices.Count > 1 || s.Android.SelectionRequired))
             {
                 _suppressCheckEvents = true;
                 try
@@ -877,7 +944,7 @@ namespace AndroidUsbDisplay.UI
                     _devicePickerPanel.Visibility = Visibility.Visible;
                     _devicePickerCombo.ItemsSource = s.Android.AvailableDevices;
                     _devicePickerCombo.DisplayMemberPath = "DisplayLabel";
-                    var match = s.Android.AvailableDevices.FirstOrDefault(d => string.Equals(d.Serial, _settings.SelectedDeviceSerial, StringComparison.OrdinalIgnoreCase));
+                    var match = s.Android.AvailableDevices.FirstOrDefault(d => string.Equals(d.Serial, _settings.SelectedDeviceSerial, StringComparison.Ordinal));
                     _devicePickerCombo.SelectedItem = match;
                 }
                 finally { _suppressCheckEvents = false; }
@@ -952,7 +1019,7 @@ namespace AndroidUsbDisplay.UI
             }
             else if (adbOn && s.IsSubnetMismatch)
             {
-                ShowAlert(Strings.F("alert_subnet_fmt", s.Android.PhoneUsbSubnet, s.UsbNetwork.SubnetPrefix), Strings.T("alert_subnet_btn"), async () => await RunInstallOrRevertAsync(false));
+                ShowAlert(Strings.F("alert_subnet_fmt", s.Android.PhoneUsbIp, s.UsbNetwork.IpAddress), Strings.T("alert_hide_btn"), HideAlert);
             }
             else if (staleVda)
             {
@@ -977,19 +1044,25 @@ namespace AndroidUsbDisplay.UI
             _tray.UpdateState(canStop, hasWarning, tip, _settings.WatchdogEnabled, adbOn);
         }
 
-        private async Task<bool> OnHeroToggleClickedAsync()
+        private async Task<bool> OnHeroToggleClickedAsync(bool fromWatchdog = false)
         {
             if (_isBusy) return false;
             _isBusy = true;
             _heroBtn.IsEnabled = false;
+            _devicePickerCombo.IsEnabled = false;
+            _adbModeCheck.IsEnabled = false;
             bool actionVerified = false;
 
             try
             {
-                var snap = _lastSnapshot ?? await Task.Run(() => CaptureSnapshot(_settings.AutoAdbEnabled));
+                bool allowAdb = _settings.AutoAdbEnabled;
+                string selectedSerial = _settings.SelectedDeviceSerial;
+                var snap = await Task.Run(() => CaptureSnapshot(allowAdb, selectedSerial));
+                _lastSnapshot = snap;
 
                 if (snap.IsAndroidSessionActive || snap.IsStaleVirtualDisplay)
                 {
+                    if (fromWatchdog) return false;
                     if (!_settings.AutoAdbEnabled)
                     {
                         AppendLog(Strings.T("log_safe_stop"));
@@ -1004,6 +1077,7 @@ namespace AndroidUsbDisplay.UI
                     _heroBtnTitle.Text = Strings.T("hero_stopping");
                     _heroBtnSub.Text = Strings.T("hero_stopping_sub");
                     string targetSerial = snap.Android.Serial;
+                    _watchdogPaused = true;
                     var res = await Task.Run(() => _adb.InstantDisconnect(targetSerial));
                     AppendLog(res.Message);
 
@@ -1024,8 +1098,12 @@ namespace AndroidUsbDisplay.UI
                 else
                 {
                     // Manual click resets watchdog backoff cleanly
-                    _watchdogFailCount = 0;
-                    _watchdogNextRetryUtc = DateTime.MinValue;
+                    if (!fromWatchdog)
+                    {
+                        _watchdogPaused = false;
+                        _watchdogFailCount = 0;
+                        _watchdogNextRetryUtc = DateTime.MinValue;
+                    }
 
                     if (!snap.Apollo.Running)
                     {
@@ -1038,8 +1116,19 @@ namespace AndroidUsbDisplay.UI
                     {
                         if (snap.UsbNetwork.Found && !snap.UsbNetwork.IsApipa && !string.IsNullOrEmpty(snap.UsbNetwork.IpAddress))
                         {
-                            try { Clipboard.SetText(snap.UsbNetwork.IpAddress); } catch { }
-                            AppendLog(Strings.F("log_safe_copied_fmt", snap.UsbNetwork.IpAddress));
+                            bool copied = false;
+                            try
+                            {
+                                Clipboard.SetText(snap.UsbNetwork.IpAddress);
+                                copied = true;
+                            }
+                            catch (Exception ex)
+                            {
+                                AppendLog("[WARN] Clipboard error: " + ex.Message);
+                            }
+                            AppendLog(copied
+                                ? Strings.F("log_safe_copied_fmt", snap.UsbNetwork.IpAddress)
+                                : ("USB IP: " + snap.UsbNetwork.IpAddress));
                         }
                         else
                         {
@@ -1063,7 +1152,7 @@ namespace AndroidUsbDisplay.UI
                     {
                         var healRes = await Task.Run(() => _adb.HealUsbTethering(targetSerial));
                         AppendLog(healRes.Message);
-                        snap = await Task.Run(() => CaptureSnapshot(true));
+                        snap = await Task.Run(() => CaptureSnapshot(true, targetSerial));
                     }
 
                     if (!snap.UsbNetwork.Found || snap.UsbNetwork.IsApipa || string.IsNullOrEmpty(snap.UsbNetwork.IpAddress))
@@ -1074,14 +1163,25 @@ namespace AndroidUsbDisplay.UI
 
                     if (snap.IsSubnetMismatch)
                     {
-                        AppendLog(Strings.F("alert_subnet_fmt", snap.Android.PhoneUsbSubnet, snap.UsbNetwork.SubnetPrefix));
+                        AppendLog(Strings.F("alert_subnet_fmt", snap.Android.PhoneUsbIp, snap.UsbNetwork.IpAddress));
                         return false;
                     }
 
                     if (!snap.Android.Connected || string.IsNullOrEmpty(snap.Android.Serial))
                     {
-                        try { Clipboard.SetText(snap.UsbNetwork.IpAddress); } catch { }
-                        AppendLog(Strings.F("log_safe_copied_fmt", snap.UsbNetwork.IpAddress));
+                        bool copied = false;
+                        try
+                        {
+                            Clipboard.SetText(snap.UsbNetwork.IpAddress);
+                            copied = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            AppendLog("[WARN] Clipboard error: " + ex.Message);
+                        }
+                        AppendLog(copied
+                            ? Strings.F("log_safe_copied_fmt", snap.UsbNetwork.IpAddress)
+                            : ("USB IP: " + snap.UsbNetwork.IpAddress));
                         return false;
                     }
 
@@ -1095,7 +1195,9 @@ namespace AndroidUsbDisplay.UI
                     string ip = snap.UsbNetwork.IpAddress;
                     string hostName = snap.Apollo.HostName;
                     string profileName = snap.Apollo.VirtualProfileName;
-                    bool skipIpEntry = string.Equals(ip, _settings.LastSyncedIp, StringComparison.OrdinalIgnoreCase);
+                    string syncTarget = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
+                        string.Join("\0", snap.Android.Serial, ip, hostName, profileName)));
+                    bool skipIpEntry = string.Equals(syncTarget, _settings.LastSyncedTarget, StringComparison.Ordinal);
 
                     var res = await Task.Run(() => _adb.ConnectStream(
                         snap.Android.Serial,
@@ -1105,6 +1207,7 @@ namespace AndroidUsbDisplay.UI
                         skipIpEntry,
                         msg => Dispatcher.BeginInvoke(new Action(() => AppendLog(msg)))));
                     AppendLog(res.Message);
+                    if (res.NeedsManualSelection) _watchdogPaused = true;
 
                     if (!string.IsNullOrEmpty(res.PairingPin))
                     {
@@ -1116,13 +1219,14 @@ namespace AndroidUsbDisplay.UI
 
                     if (res.Success)
                     {
-                        // Verify REAL active Apollo session before saving LastSyncedIp!
+                        // Save the connection target only after verifying the active session.
                         bool sessionVerified = false;
                         for (int i = 0; i < 12; i++)
                         {
                             await Task.Delay(500);
-                            var verifySnap = await Task.Run(() => CaptureSnapshot(true));
-                            if (verifySnap.IsAndroidSessionActive)
+                            var verifySnap = await Task.Run(() => CaptureSnapshot(true, snap.Android.Serial));
+                            if (verifySnap.IsAndroidSessionActive &&
+                                string.Equals(verifySnap.Android.Serial, snap.Android.Serial, StringComparison.Ordinal))
                             {
                                 sessionVerified = true;
                                 break;
@@ -1133,9 +1237,10 @@ namespace AndroidUsbDisplay.UI
                         {
                             _activePairingPin = null;
                             actionVerified = true;
-                            if (_settings.LastSyncedIp != ip)
+                            if (_settings.LastSyncedTarget != syncTarget)
                             {
                                 _settings.LastSyncedIp = ip;
+                                _settings.LastSyncedTarget = syncTarget;
                                 _settings.Save();
                             }
                             AppendLog("[OK] Verified active Apollo virtual display session (" + ip + ").");
@@ -1153,6 +1258,8 @@ namespace AndroidUsbDisplay.UI
             }
             finally
             {
+                _devicePickerCombo.IsEnabled = true;
+                _adbModeCheck.IsEnabled = true;
                 _isBusy = false;
             }
             await RefreshStatusAsync();
@@ -1161,14 +1268,26 @@ namespace AndroidUsbDisplay.UI
 
         private async Task OnAmoledBrightnessClickedAsync()
         {
+            if (_isBusy) return;
             if (!_settings.AutoAdbEnabled)
             {
                 AppendLog(Strings.T("log_need_adb"));
                 return;
             }
-            string serial = (_lastSnapshot != null && _lastSnapshot.Android != null && _lastSnapshot.Android.Connected)
-                ? _lastSnapshot.Android.Serial
-                : _settings.SelectedDeviceSerial;
+            string selectedSerial = _settings.SelectedDeviceSerial;
+            var snap = await Task.Run(() => CaptureSnapshot(true, selectedSerial));
+            if (_isBusy || !_settings.AutoAdbEnabled ||
+                !string.Equals(selectedSerial, _settings.SelectedDeviceSerial, StringComparison.Ordinal)) return;
+            _lastSnapshot = snap;
+            if (snap.Android == null || !snap.Android.Connected || string.IsNullOrEmpty(snap.Android.Serial))
+            {
+                AppendLog("[WARN] " + ((snap.Android != null && !string.IsNullOrEmpty(snap.Android.LastAdbError))
+                    ? snap.Android.LastAdbError
+                    : Strings.T("val_adb_wait")));
+                await RefreshStatusAsync();
+                return;
+            }
+            string serial = snap.Android.Serial;
             var res = await Task.Run(() => _adb.SetAmoledSafeBrightness(serial, 38));
             AppendLog(res.Message);
             await RefreshStatusAsync();

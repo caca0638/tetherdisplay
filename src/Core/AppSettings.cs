@@ -15,7 +15,9 @@ namespace AndroidUsbDisplay.Core
         public bool StartWithWindows { get; set; }
         public string Language { get; set; }
         public string LastSyncedIp { get; set; }
+        public string LastSyncedTarget { get; set; }
         public string SelectedDeviceSerial { get; set; }
+        public string LastError { get; private set; }
 
         public AppSettings()
         {
@@ -69,6 +71,9 @@ namespace AndroidUsbDisplay.Core
                             case "LastSyncedIp":
                                 cfg.LastSyncedIp = val;
                                 break;
+                            case "LastSyncedTarget":
+                                cfg.LastSyncedTarget = val;
+                                break;
                             case "SelectedDeviceSerial":
                                 cfg.SelectedDeviceSerial = val;
                                 break;
@@ -78,12 +83,22 @@ namespace AndroidUsbDisplay.Core
                 // Sync startup state with actual HKCU registry entry
                 cfg.StartWithWindows = IsStartWithWindowsEnabled();
             }
-            catch { }
+            catch (Exception ex)
+            {
+                cfg.LastError = "Settings load failed: " + ex.Message;
+            }
             return cfg;
         }
 
         public void Save()
         {
+            string error;
+            Save(out error);
+        }
+
+        public bool Save(out string error)
+        {
+            error = "";
             try
             {
                 string path = GetSettingsFilePath();
@@ -100,11 +115,19 @@ namespace AndroidUsbDisplay.Core
                 sb.AppendLine("StartWithWindows=" + (StartWithWindows ? "true" : "false"));
                 sb.AppendLine("Language=" + (Language ?? ""));
                 sb.AppendLine("LastSyncedIp=" + (LastSyncedIp ?? ""));
+                sb.AppendLine("LastSyncedTarget=" + (LastSyncedTarget ?? ""));
                 sb.AppendLine("SelectedDeviceSerial=" + (SelectedDeviceSerial ?? ""));
 
                 File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+                LastError = "";
+                return true;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                error = "Settings save failed: " + ex.Message;
+                LastError = error;
+                return false;
+            }
         }
 
         public static bool IsStartWithWindowsEnabled()

@@ -31,10 +31,11 @@ namespace AndroidUsbDisplay
                 var apollo = new AndroidUsbDisplay.Core.ApolloController(rootDir);
                 string installPath = apollo.GetInstallScriptPath();
                 string connectPath = apollo.GetConnectScriptPath();
-                bool ok = File.Exists(installPath) && File.Exists(connectPath);
+                string depsPath = apollo.GetDependenciesScriptPath();
+                bool ok = File.Exists(installPath) && File.Exists(connectPath) && File.Exists(depsPath);
                 if (!ok)
                 {
-                    LogFatal(new FileNotFoundException("Release layout verification failed. Missing: " + installPath + " or " + connectPath));
+                    LogFatal(new FileNotFoundException("Release layout verification failed. Missing one of: " + installPath + ", " + connectPath + ", " + depsPath));
                     return 2;
                 }
                 return 0;

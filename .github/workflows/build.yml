@@ -20,7 +20,7 @@ jobs:
       - name: Verify PowerShell scripts syntax
         shell: pwsh
         run: |
-          $files = @("build.ps1", "scripts/install.ps1", "scripts/connect.ps1")
+          $files = @("build.ps1", "scripts/install.ps1", "scripts/connect.ps1", "scripts/dependencies.ps1")
           foreach ($f in $files) {
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors) | Out-Null
@@ -31,7 +31,7 @@ jobs:
             Write-Host "[OK] $f -> 0 syntax errors"
           }
 
-      - name: Security check - zero external URLs in C# runtime
+      - name: Scan C# source for external URL and HTTP API patterns
         shell: pwsh
         run: |
           $hits = Get-ChildItem src -Recurse -Include *.cs | Select-String -Pattern "HttpClient|WebClient|WebRequest|https?://(?!localhost)"
@@ -39,7 +39,7 @@ jobs:
             Write-Error "Unexpected external network call in src/:`n$($hits -join "`n")"
             exit 1
           }
-          Write-Host "[OK] Verified 0 external network calls in src/ (100% offline runtime)"
+          Write-Host "[OK] No external URL or HTTP API patterns matched in src/"
 
       - name: Compile and package release ZIP
         shell: pwsh
@@ -60,6 +60,24 @@ jobs:
           $installScript = Join-Path $cleanDir "scripts\install.ps1"
           if (-not (Test-Path $exePath)) { throw "Missing EXE in extracted ZIP" }
           if (-not (Test-Path $installScript)) { throw "Missing scripts\install.ps1 in extracted ZIP" }
+          foreach ($file in @("scripts\connect.ps1", "scripts\dependencies.ps1")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $cleanDir $file) -PathType Leaf)) {
+              throw "Missing $file in extracted ZIP"
+            }
+          }
+          $hashes = @{}
+          foreach ($line in Get-Content -LiteralPath ".\dist\SHA256SUMS.txt") {
+            if ($line -notmatch '^([0-9a-fA-F]{64})  ([^\\/]+)$' -or $hashes.ContainsKey($Matches[2])) {
+              throw "Invalid SHA256SUMS.txt line: $line"
+            }
+            $hashes[$Matches[2]] = $Matches[1]
+          }
+          foreach ($file in @(".\dist\AndroidUsbDisplay-win-x64.zip", ".\AndroidUsbDisplay.exe", $exePath)) {
+            $expected = $hashes[(Split-Path -Leaf $file)]
+            if (-not $expected -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) {
+              throw "Release checksum mismatch: $file"
+            }
+          }
 
           # Launch EXE from clean directory with --verify-layout so it confirms it finds scripts/install.ps1
           $proc = Start-Process -FilePath $exePath -ArgumentList "--verify-layout" -Wait -PassThru
@@ -71,10 +89,14 @@ jobs:
           [System.Reflection.Assembly]::LoadFrom($exePath) | Out-Null
           $ctrl = New-Object AndroidUsbDisplay.Core.ApolloController($cleanDir)
           $resolved = $ctrl.GetInstallScriptPath()
-          if (-not (Test-Path $resolved)) {
-            throw "ApolloController.GetInstallScriptPath() did not resolve existing file: $resolved"
+          if ([IO.Path]::GetFullPath($resolved) -ne [IO.Path]::GetFullPath($installScript)) {
+            throw "ApolloController resolved $resolved when $installScript was expected"
           }
           Write-Host "[OK] Clean ZIP extraction verified: $resolved"
+
+      - name: Verify setup and connector behavior with fixtures
+        shell: powershell
+        run: .\tests\verify-behavior.ps1 -ExePath .\AndroidUsbDisplay.exe
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

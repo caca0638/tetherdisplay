@@ -18,10 +18,15 @@ param(
     [string]$AdapterName = "",
     [string]$UserBackupPath = "",
     [switch]$SkipAmoledProtection,
+    [switch]$SkipUserPrefs,
+    [switch]$ApplyUserPrefs,
     [switch]$RestoreTaskbar,
     [switch]$UseDhcp,
     [switch]$LegacyUnencrypted,
     [switch]$RevertAll,
+    [guid]$LegacyPowerScheme,
+    [ValidatePattern('^[a-fA-F0-9]{32}$')]
+    [string]$RunId,
     [switch]$NoPause
 )
 
@@ -29,6 +34,7 @@ $ErrorActionPreference = "Continue"
 $scriptDir = Split-Path -Parent $PSCommandPath
 $rootDir   = Split-Path -Parent $scriptDir
 $dlDir     = Join-Path $rootDir "downloads"
+. (Join-Path $scriptDir "dependencies.ps1")
 
 $machineStateDir = Join-Path $env:ProgramData "AndroidUsbDisplay"
 $machineBackup   = Join-Path $machineStateDir "install-backup.json"
@@ -47,34 +53,185 @@ function Test-IsAdmin {
 }
 
 function Write-JsonFile($path, $obj) {
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
     $parent = Split-Path -Parent $path
-    if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    [void][System.IO.Directory]::CreateDirectory($parent)
     $json = $obj | ConvertTo-Json -Depth 10
-    [System.IO.File]::WriteAllText($path, $json, $utf8NoBom)
-}
-
-function Read-JsonFile($path) {
-    if (-not (Test-Path $path)) { return $null }
-    try { return (Get-Content -Path $path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
-}
-
-function Get-RegistryValueInfo($regPath, $name) {
+    $tempPath = Join-Path $parent ([guid]::NewGuid().ToString("N") + ".tmp")
     try {
-        $item = Get-ItemProperty -Path $regPath -Name $name -ErrorAction Stop
-        return [PSCustomObject]@{ Existed = $true; Value = $item.$name }
-    } catch {
-        return [PSCustomObject]@{ Existed = $false; Value = $null }
+        [System.IO.File]::WriteAllText($tempPath, $json, $utf8NoBom)
+        if ([System.IO.File]::Exists($path)) {
+            [System.IO.File]::Replace($tempPath, $path, [NullString]::Value)
+        } else {
+            [System.IO.File]::Move($tempPath, $path)
+        }
+    } finally {
+        if ([System.IO.File]::Exists($tempPath)) { [System.IO.File]::Delete($tempPath) }
     }
 }
 
+function Read-UserBackup($path) {
+    if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { return $null }
+    $backup = Get-Content -LiteralPath $path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if (-not $backup.CapturedAt -or -not $backup.MMTaskbarEnabled) {
+        throw "Invalid user preferences backup: $path"
+    }
+    if ($backup.UserSid -and $backup.UserSid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+        throw "The user preferences backup belongs to another Windows account."
+    }
+    return $backup
+}
+
+function Read-MachineBackup {
+    if (-not (Test-Path -LiteralPath $machineBackup)) { return $null }
+    $backup = Get-Content -LiteralPath $machineBackup -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if (-not $backup.CapturedAt -or
+        (-not $backup.PSObject.Properties["Adapters"] -and -not $backup.PSObject.Properties["Adapter"])) {
+        throw "Invalid machine backup: $machineBackup"
+    }
+    if (-not $backup.PSObject.Properties["Adapters"]) {
+        $adapters = @()
+        if ($backup.Adapter) { $adapters += $backup.Adapter }
+        $backup | Add-Member -NotePropertyName "Adapters" -NotePropertyValue $adapters
+    }
+    return $backup
+}
+
+function Test-RecordedAdapter($adapter, $record) {
+    if ($record.InterfaceGuid) {
+        return ([string]$adapter.InterfaceGuid -eq [string]$record.InterfaceGuid)
+    }
+    return ($record.Name -and $record.MacAddress -and $record.InterfaceDescription -and
+            $adapter.Name -eq $record.Name -and $adapter.MacAddress -eq $record.MacAddress -and
+            $adapter.InterfaceDescription -eq $record.InterfaceDescription)
+}
+
+function Get-AdapterIPv4($index, $store) {
+    Get-NetIPAddress -PolicyStore $store -ErrorAction Stop |
+        Where-Object { $_.AddressFamily -eq "IPv4" -and $_.InterfaceIndex -eq $index -and $_.PrefixOrigin -eq "Manual" }
+}
+
+function Get-AdapterDefaultRoutes($index, $store) {
+    Get-NetRoute -PolicyStore $store -ErrorAction Stop |
+        Where-Object { $_.InterfaceIndex -eq $index -and $_.DestinationPrefix -eq "0.0.0.0/0" -and $_.Protocol -ne "Dhcp" }
+}
+
+function Get-AdapterSnapshot($adapter) {
+    $index = $adapter.InterfaceIndex
+    $v4 = Get-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -ErrorAction Stop
+    $v6 = Get-NetIPInterface -AddressFamily IPv6 -ErrorAction Stop | Where-Object InterfaceIndex -eq $index
+    $profile = Get-NetConnectionProfile -ErrorAction Stop | Where-Object InterfaceIndex -eq $index
+    return [PSCustomObject]@{
+        Name                    = $adapter.Name
+        InterfaceGuid           = [string]$adapter.InterfaceGuid
+        InterfaceDescription    = $adapter.InterfaceDescription
+        MacAddress              = $adapter.MacAddress
+        OriginalDhcp            = [string]$v4.Dhcp
+        ActiveIPv4              = @(Get-AdapterIPv4 $index ActiveStore | Select-Object IPAddress, PrefixLength, SkipAsSource)
+        PersistentIPv4          = @(Get-AdapterIPv4 $index PersistentStore | Select-Object IPAddress, PrefixLength, SkipAsSource)
+        ActiveDefaultRoutes     = @(Get-AdapterDefaultRoutes $index ActiveStore | Select-Object NextHop, RouteMetric)
+        PersistentDefaultRoutes = @(Get-AdapterDefaultRoutes $index PersistentStore | Select-Object NextHop, RouteMetric)
+        DhcpChanged             = $false
+        OriginalMetricV4        = $v4.InterfaceMetric
+        OriginalAutoMetricV4    = [string]$v4.AutomaticMetric
+        OriginalMetricV6        = $v6.InterfaceMetric
+        OriginalAutoMetricV6    = [string]$v6.AutomaticMetric
+        OriginalNetworkCategory = [string]$profile.NetworkCategory
+    }
+}
+
+function Restore-AdapterSnapshot($adapter, $record) {
+    $index = $adapter.InterfaceIndex
+    $legacy = -not $record.PSObject.Properties["DhcpChanged"]
+    if ($legacy -or $record.DhcpChanged) {
+        if ($record.OriginalDhcp -notin "Enabled", "Disabled") { throw "Invalid saved DHCP state for '$($record.Name)'." }
+        if ($legacy -and $record.OriginalIPv4 -match '^(\d+\.\d+\.\d+)\.\d+$') {
+            # Phase 1 assigned one of these two addresses and stored only one original IPv4 address.
+            $generated = "$($Matches[1]).200"
+            if ($generated -eq $record.OriginalGateway) { $generated = "$($Matches[1]).201" }
+            if ($generated -ne $record.OriginalIPv4 -or $record.OriginalDhcp -eq "Enabled") {
+                Get-AdapterIPv4 $index ActiveStore |
+                    Where-Object { $_.IPAddress -eq $generated -and $_.PrefixLength -eq 24 } |
+                    Remove-NetIPAddress -Confirm:$false -ErrorAction Stop
+                Get-AdapterIPv4 $index PersistentStore |
+                    Where-Object { $_.IPAddress -eq $generated -and $_.PrefixLength -eq 24 } |
+                    Remove-NetIPAddress -Confirm:$false -ErrorAction Stop
+            }
+        }
+        Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp $record.OriginalDhcp -ErrorAction Stop
+        if ($legacy) {
+            if ($record.OriginalDhcp -eq "Disabled" -and $record.OriginalIPv4 -and
+                -not (Get-AdapterIPv4 $index ActiveStore | Where-Object IPAddress -eq $record.OriginalIPv4)) {
+                New-NetIPAddress -InterfaceIndex $index -IPAddress $record.OriginalIPv4 -PrefixLength $record.OriginalPrefixLength -ErrorAction Stop | Out-Null
+            }
+            if ($record.OriginalDhcp -eq "Disabled" -and $record.OriginalGateway -and
+                -not (Get-AdapterDefaultRoutes $index ActiveStore | Where-Object NextHop -eq $record.OriginalGateway)) {
+                New-NetRoute -InterfaceIndex $index -DestinationPrefix "0.0.0.0/0" -NextHop $record.OriginalGateway -ErrorAction Stop | Out-Null
+            }
+        } else {
+            foreach ($store in "PersistentStore", "ActiveStore") {
+                $addresses = if ($store -eq "PersistentStore") { $record.PersistentIPv4 } else { $record.ActiveIPv4 }
+                $routes = if ($store -eq "PersistentStore") { $record.PersistentDefaultRoutes } else { $record.ActiveDefaultRoutes }
+                $currentAddresses = @(Get-AdapterIPv4 $index $store)
+                foreach ($address in $addresses) {
+                    $current = $currentAddresses | Where-Object IPAddress -eq $address.IPAddress
+                    if (-not $current) {
+                        New-NetIPAddress -InterfaceIndex $index -IPAddress $address.IPAddress -PrefixLength $address.PrefixLength -SkipAsSource $address.SkipAsSource -PolicyStore $store -ErrorAction Stop | Out-Null
+                    } elseif ($current.PrefixLength -ne $address.PrefixLength -or $current.SkipAsSource -ne $address.SkipAsSource) {
+                        $current | Set-NetIPAddress -PrefixLength $address.PrefixLength -SkipAsSource $address.SkipAsSource -ErrorAction Stop
+                    }
+                }
+                $currentRoutes = @(Get-AdapterDefaultRoutes $index $store)
+                foreach ($route in $routes) {
+                    $current = $currentRoutes | Where-Object NextHop -eq $route.NextHop
+                    if (-not $current) {
+                        New-NetRoute -InterfaceIndex $index -DestinationPrefix "0.0.0.0/0" -NextHop $route.NextHop -RouteMetric $route.RouteMetric -PolicyStore $store -ErrorAction Stop | Out-Null
+                    } elseif ($current.RouteMetric -ne $route.RouteMetric) {
+                        $current | Set-NetRoute -RouteMetric $route.RouteMetric -ErrorAction Stop
+                    }
+                }
+            }
+        }
+    }
+
+    foreach ($family in "IPv4", "IPv6") {
+        $suffix = if ($family -eq "IPv4") { "V4" } else { "V6" }
+        $automatic = $record."OriginalAutoMetric${suffix}"
+        if ($automatic -eq "Enabled") {
+            Set-NetIPInterface -InterfaceIndex $index -AddressFamily $family -AutomaticMetric Enabled -ErrorAction Stop
+        } elseif ($automatic -eq "Disabled" -and $null -ne $record."OriginalMetric${suffix}") {
+            Set-NetIPInterface -InterfaceIndex $index -AddressFamily $family -AutomaticMetric Disabled -InterfaceMetric $record."OriginalMetric${suffix}" -ErrorAction Stop
+        }
+    }
+    if ($record.OriginalNetworkCategory -in "Public", "Private") {
+        $profile = Get-NetConnectionProfile -ErrorAction Stop | Where-Object InterfaceIndex -eq $index
+        if (-not $profile) { throw "No network profile is available for '$($adapter.Name)'." }
+        if ($profile.NetworkCategory -ne $record.OriginalNetworkCategory) {
+            Set-NetConnectionProfile -InterfaceIndex $index -NetworkCategory $record.OriginalNetworkCategory -ErrorAction Stop
+        }
+    }
+}
+
+function Get-RegistryValueInfo($regPath, $name) {
+    if (Test-Path -LiteralPath $regPath -ErrorAction Stop) {
+        $item = Get-ItemProperty -LiteralPath $regPath -ErrorAction Stop
+        if ($item.PSObject.Properties[$name]) {
+            return [PSCustomObject]@{ Existed = $true; Value = $item.$name }
+        }
+    }
+    return [PSCustomObject]@{ Existed = $false; Value = $null }
+}
+
 function Save-UserHkcuBackupIfNeeded($path) {
-    if (Test-Path $path) { return (Read-JsonFile $path) }
+    $prior = Read-UserBackup $path
+    if ($prior) { return $prior }
     $advPath  = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
     $deskPath = "HKCU:\Control Panel\Desktop"
     $runPath  = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 
     $backup = [PSCustomObject]@{
         CapturedAt        = (Get-Date).ToString("o")
+        UserSid           = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         MMTaskbarEnabled  = Get-RegistryValueInfo $advPath "MMTaskbarEnabled"
         ScrnsaveExe       = Get-RegistryValueInfo $deskPath "SCRNSAVE.EXE"
         ScreenSaveActive  = Get-RegistryValueInfo $deskPath "ScreenSaveActive"
@@ -89,13 +246,15 @@ function Restore-UserHkcuFromBackup($path) {
     $advPath  = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
     $deskPath = "HKCU:\Control Panel\Desktop"
     $runPath  = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-    $backup   = Read-JsonFile $path
+    $backup   = Read-UserBackup $path
 
     if ($backup) {
         if ($backup.MMTaskbarEnabled.Existed) {
-            Set-ItemProperty -Path $advPath -Name "MMTaskbarEnabled" -Type DWord -Value ([int]$backup.MMTaskbarEnabled.Value) -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path $advPath -Name "MMTaskbarEnabled" -Type DWord -Value ([int]$backup.MMTaskbarEnabled.Value) -ErrorAction Stop
         } else {
-            Remove-ItemProperty -Path $advPath -Name "MMTaskbarEnabled" -ErrorAction SilentlyContinue
+            if ((Get-RegistryValueInfo $advPath "MMTaskbarEnabled").Existed) {
+                Remove-ItemProperty -Path $advPath -Name "MMTaskbarEnabled" -ErrorAction Stop
+            }
         }
 
         foreach ($pair in @(
@@ -104,47 +263,53 @@ function Restore-UserHkcuFromBackup($path) {
             @{ Key = "ScreenSaveTimeOut"; Info = $backup.ScreenSaveTimeOut }
         )) {
             if ($pair.Info -and $pair.Info.Existed) {
-                Set-ItemProperty -Path $deskPath -Name $pair.Key -Value ([string]$pair.Info.Value) -ErrorAction SilentlyContinue
-            } else {
-                Remove-ItemProperty -Path $deskPath -Name $pair.Key -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path $deskPath -Name $pair.Key -Value ([string]$pair.Info.Value) -ErrorAction Stop
+            } elseif ((Get-RegistryValueInfo $deskPath $pair.Key).Existed) {
+                Remove-ItemProperty -Path $deskPath -Name $pair.Key -ErrorAction Stop
             }
         }
 
         if ($backup.RunEntry -and $backup.RunEntry.Existed) {
-            Set-ItemProperty -Path $runPath -Name "AndroidUsbDisplay" -Value ([string]$backup.RunEntry.Value) -ErrorAction SilentlyContinue
-        } else {
-            Remove-ItemProperty -Path $runPath -Name "AndroidUsbDisplay" -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path $runPath -Name "AndroidUsbDisplay" -Value ([string]$backup.RunEntry.Value) -ErrorAction Stop
+        } elseif ((Get-RegistryValueInfo $runPath "AndroidUsbDisplay").Existed) {
+            Remove-ItemProperty -Path $runPath -Name "AndroidUsbDisplay" -ErrorAction Stop
         }
         return "Restored HKCU taskbar, screensaver, and startup from saved backup."
     } else {
-        Set-ItemProperty -Path $advPath -Name "MMTaskbarEnabled" -Type DWord -Value 1 -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path $runPath -Name "AndroidUsbDisplay" -ErrorAction SilentlyContinue
-        return "No prior HKCU backup found; restored secondary taskbar=1 and removed startup entry."
+        return "No saved HKCU preferences to restore."
     }
+}
+
+function Set-UserDisplayPrefs($path) {
+    Save-UserHkcuBackupIfNeeded $path | Out-Null
+    Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "MMTaskbarEnabled" -Type DWord -Value 0 -ErrorAction Stop
+    Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "SCRNSAVE.EXE" -Value "C:\Windows\System32\scrnsave.scr" -ErrorAction Stop
+    Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "ScreenSaveActive" -Value "1" -ErrorAction Stop
+    Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "ScreenSaveTimeOut" -Value "600" -ErrorAction Stop
 }
 
 function Get-CandidateUsbAdapters {
     return @(Get-NetAdapter | Where-Object {
         $_.InterfaceDescription -match "NDIS|NCM|RNDIS|USB.*Ethernet|Android|SAMSUNG|Xiaomi|HUAWEI|OnePlus|Google.*USB|Mobile.*Network" -and
-        $_.InterfaceDescription -notmatch "Realtek|Intel|ExpressVPN|TAP|TUN|WireGuard|Hyper-V|VMware|VirtualBox|Bluetooth"
+        $_.InterfaceDescription -notmatch "Realtek|Intel|ExpressVPN|TAP|TUN|WireGuard|Hyper-V|VMware|VirtualBox|Bluetooth|Loopback|ASIX|DisplayLink|Apple Mobile|Thunderbolt|Dock|AX88|RTL815|Surface Ethernet"
     } | Sort-Object @{ Expression = { if ($_.Status -eq "Up") { 0 } else { 1 } } }, Name)
 }
 
 function Select-TargetUsbAdapter($preferredName, $allowPrompt) {
     $candidates = Get-CandidateUsbAdapters
-    if ($candidates.Count -eq 0) { return $null }
-
     if (-not [string]::IsNullOrWhiteSpace($preferredName)) {
         $exact = $candidates | Where-Object { $_.Name -eq $preferredName } | Select-Object -First 1
         if ($exact) { return $exact }
+        throw "Requested USB adapter '$preferredName' is not available."
     }
+    if ($candidates.Count -eq 0) { return $null }
 
     if ($candidates.Count -eq 1) {
         return $candidates[0]
     }
 
     if (-not $allowPrompt) {
-        return ($candidates | Where-Object { $_.Status -eq "Up" } | Select-Object -First 1)
+        throw "Multiple USB adapters found. Specify -AdapterName."
     }
 
     Write-Host "`nMultiple USB tethering adapters found:" -ForegroundColor Yellow
@@ -161,21 +326,51 @@ function Select-TargetUsbAdapter($preferredName, $allowPrompt) {
     return $null
 }
 
-function Get-UsbSelectiveSuspendIndices {
-    $usbSubgroup = "2a737441-1930-4402-8d77-b2bebba308a3"
-    $usbSuspend  = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
-    $out = (& powercfg /query SCHEME_CURRENT $usbSubgroup $usbSuspend 2>$null) -join "`n"
-    $ac = 1; $dc = 1
-    if ($out -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $ac = [Convert]::ToInt32($Matches[1], 16) }
-    if ($out -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $dc = [Convert]::ToInt32($Matches[1], 16) }
-    return [PSCustomObject]@{ AcIndex = $ac; DcIndex = $dc }
+$usbSubgroup = "2a737441-1930-4402-8d77-b2bebba308a3"
+$usbSuspend = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
+
+function Invoke-PowerCfg {
+    $output = & powercfg.exe @args
+    if ($LASTEXITCODE -ne 0) { throw "powercfg.exe $($args -join ' ') exited with code $LASTEXITCODE." }
+    return $output
+}
+
+function Get-ActivePowerScheme {
+    $output = (Invoke-PowerCfg /getactivescheme) -join "`n"
+    if ($output -notmatch '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') {
+        throw "Could not identify the active power scheme."
+    }
+    return $Matches[0]
+}
+
+function Get-UsbSelectiveSuspendIndices($scheme) {
+    $output = (Invoke-PowerCfg /query $scheme $usbSubgroup $usbSuspend) -join "`n"
+    $indices = @([regex]::Matches($output, '(?m):[ \t]*0x([a-fA-F0-9]+)[ \t\r]*$'))
+    if ($indices.Count -ne 2) { throw "Could not read both USB Selective Suspend values for $scheme." }
+    return [PSCustomObject]@{
+        Scheme = $scheme
+        AcIndex = [Convert]::ToInt32($indices[0].Groups[1].Value, 16)
+        DcIndex = [Convert]::ToInt32($indices[1].Groups[1].Value, 16)
+    }
+}
+
+function Set-UsbSelectiveSuspend($scheme, $ac, $dc) {
+    Invoke-PowerCfg /setacvalueindex $scheme $usbSubgroup $usbSuspend $ac | Out-Null
+    Invoke-PowerCfg /setdcvalueindex $scheme $usbSubgroup $usbSuspend $dc | Out-Null
+    if ((Get-ActivePowerScheme) -eq $scheme) {
+        Invoke-PowerCfg /setactive $scheme | Out-Null
+    }
 }
 
 # === HKCU-only rollback (no UAC needed) ===
-if ($RestoreTaskbar) {
-    $msg = Restore-UserHkcuFromBackup $UserBackupPath
-    Write-Host "[OK] $msg" -ForegroundColor Green
-    return
+if ($RestoreTaskbar -or $ApplyUserPrefs) {
+    try {
+        if ($RestoreTaskbar) { Write-Host (Restore-UserHkcuFromBackup $UserBackupPath) } else { Set-UserDisplayPrefs $UserBackupPath }
+        exit 0
+    } catch {
+        Write-Error "User preferences: $($_.Exception.Message)"
+        exit 1
+    }
 }
 
 # === Self-elevation if launched directly without Administrator rights ===
@@ -185,7 +380,7 @@ if (-not (Test-IsAdmin)) {
         "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", "`"$PSCommandPath`"",
         "-Encoder", "`"$Encoder`"",
-        "-UserBackupPath", "`"$UserBackupPath`""
+        "-SkipUserPrefs"
     )
     if (-not [string]::IsNullOrWhiteSpace($AdapterName)) { $argParts += @("-AdapterName", "`"$AdapterName`"") }
     if ($SkipAmoledProtection) { $argParts += "-SkipAmoledProtection" }
@@ -193,30 +388,34 @@ if (-not (Test-IsAdmin)) {
     if ($LegacyUnencrypted)    { $argParts += "-LegacyUnencrypted" }
     if ($RevertAll)            { $argParts += "-RevertAll" }
     if ($NoPause)              { $argParts += "-NoPause" }
+    if ($RunId)                { $argParts += @("-RunId", $RunId) }
+    if ($PSBoundParameters.ContainsKey("LegacyPowerScheme")) {
+        $argParts += @("-LegacyPowerScheme", [string]$LegacyPowerScheme)
+    }
 
     try {
-        $proc = Start-Process powershell.exe -Verb RunAs -ArgumentList ($argParts -join " ") -Wait -PassThru
-        # Only update logged-in user's HKCU AFTER elevated work succeeded!
-        if ($proc.ExitCode -eq 0) {
+        $proc = Start-Process powershell.exe -Verb RunAs -ArgumentList ($argParts -join " ") -Wait -PassThru -ErrorAction Stop
+    } catch {
+        Write-Error "Could not start elevated setup: $($_.Exception.Message)"
+        exit 1223
+    }
+    try {
+        if ($proc.ExitCode -eq 0 -and -not $SkipUserPrefs) {
             if ($RevertAll) {
                 Restore-UserHkcuFromBackup $UserBackupPath | Out-Null
             } elseif (-not $SkipAmoledProtection) {
-                Save-UserHkcuBackupIfNeeded $UserBackupPath | Out-Null
-                Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "MMTaskbarEnabled" -Type DWord -Value 0 -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "SCRNSAVE.EXE" -Value "C:\Windows\System32\scrnsave.scr" -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "ScreenSaveActive" -Value "1" -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "ScreenSaveTimeOut" -Value "600" -ErrorAction SilentlyContinue
+                Set-UserDisplayPrefs $UserBackupPath
             }
         }
         exit $proc.ExitCode
     } catch {
-        Write-Host "[CANCELLED] UAC was cancelled or failed. No changes were made." -ForegroundColor Yellow
-        exit 1223
+        Write-Error "User preferences: $($_.Exception.Message)"
+        exit 1
     }
 }
 
 # === ELEVATED EXECUTION ===
-New-Item -ItemType Directory -Path $machineStateDir -Force | Out-Null
+New-Item -ItemType Directory -Path $machineStateDir -Force -ErrorAction Stop | Out-Null
 $completedSteps = New-Object System.Collections.ArrayList
 $failedSteps    = New-Object System.Collections.ArrayList
 $skippedSteps   = New-Object System.Collections.ArrayList
@@ -229,6 +428,7 @@ function Add-StepResult($list, $stepName, $detail) {
 function Save-RunReport($mode) {
     $overall = if ($failedSteps.Count -eq 0) { "Succeeded" } elseif ($completedSteps.Count -gt 0) { "Partial" } else { "Failed" }
     $rep = [PSCustomObject]@{
+        RunId           = $RunId
         Mode            = $mode
         Status          = $overall
         Timestamp       = (Get-Date).ToString("o")
@@ -241,6 +441,19 @@ function Save-RunReport($mode) {
     return $rep
 }
 
+$operationLock = $null
+try {
+    $operationLock = [System.IO.File]::Open((Join-Path $machineStateDir "install.lock"),
+        [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $existingBackup = Read-MachineBackup
+} catch {
+    if ($operationLock) { $operationLock.Dispose() }
+    Write-Error "Cannot safely begin a machine settings operation: $($_.Exception.Message)"
+    exit 1
+}
+
+try {
+
 # ============================================================
 # REVERT MODE (-RevertAll): Restores from saved backup snapshot
 # ============================================================
@@ -249,19 +462,28 @@ if ($RevertAll) {
     Write-Host "  Android USB Display - Stateful Revert" -ForegroundColor White
     Write-Host "============================================================" -ForegroundColor Yellow
 
-    $backup = Read-JsonFile $machineBackup
+    $backup = $existingBackup
 
     # 1. Restore USB Selective Suspend
     try {
-        $usbSubgroup = "2a737441-1930-4402-8d77-b2bebba308a3"
-        $usbSuspend  = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
-        $ac = if ($backup -and $backup.UsbSelectiveSuspend) { [int]$backup.UsbSelectiveSuspend.AcIndex } else { 1 }
-        $dc = if ($backup -and $backup.UsbSelectiveSuspend) { [int]$backup.UsbSelectiveSuspend.DcIndex } else { 1 }
-        powercfg /setacvalueindex SCHEME_CURRENT $usbSubgroup $usbSuspend $ac | Out-Null
-        powercfg /setdcvalueindex SCHEME_CURRENT $usbSubgroup $usbSuspend $dc | Out-Null
-        powercfg /setactive SCHEME_CURRENT | Out-Null
-        Write-Host "[OK] USB Selective Suspend restored (AC=$ac, DC=$dc)." -ForegroundColor Green
-        Add-StepResult $completedSteps "Power" "USB Selective Suspend restored (AC=$ac, DC=$dc)"
+        if ($backup -and $backup.UsbSelectiveSuspend) {
+            $ac = [int]$backup.UsbSelectiveSuspend.AcIndex
+            $dc = [int]$backup.UsbSelectiveSuspend.DcIndex
+            $scheme = $backup.UsbSelectiveSuspend.Scheme
+            if (-not $scheme) {
+                if (-not $PSBoundParameters.ContainsKey("LegacyPowerScheme") -or $LegacyPowerScheme -eq [guid]::Empty) {
+                    throw "The legacy USB power backup has no scheme ID. Use -LegacyPowerScheme with the GUID of the original plan."
+                }
+                $scheme = [string]$LegacyPowerScheme
+            }
+            Set-UsbSelectiveSuspend $scheme $ac $dc
+            $backup.UsbSelectiveSuspend = $null
+            Write-JsonFile $machineBackup $backup
+            Write-Host "[OK] USB Selective Suspend restored (AC=$ac, DC=$dc)." -ForegroundColor Green
+            Add-StepResult $completedSteps "Power" "USB Selective Suspend restored (AC=$ac, DC=$dc)"
+        } else {
+            Add-StepResult $skippedSteps "Power" "No saved USB Selective Suspend settings"
+        }
     } catch {
         Write-Host "[FAIL] Power restore: $($_.Exception.Message)" -ForegroundColor Red
         Add-StepResult $failedSteps "Power" $_.Exception.Message
@@ -272,11 +494,13 @@ if ($RevertAll) {
         $restoredHubs = 0
         if ($backup -and $backup.UsbPowerDevices) {
             foreach ($dev in $backup.UsbPowerDevices) {
-                $inst = Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction SilentlyContinue |
+                $inst = Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction Stop |
                         Where-Object { $_.InstanceName -eq $dev.InstanceName } | Select-Object -First 1
                 if ($inst) {
-                    Set-CimInstance -InputObject $inst -Property @{ Enable = [bool]$dev.OriginalEnable } -ErrorAction SilentlyContinue
+                    Set-CimInstance -InputObject $inst -Property @{ Enable = [bool]$dev.OriginalEnable } -ErrorAction Stop
                     $restoredHubs++
+                } else {
+                    Add-StepResult $failedSteps "UsbHubPower" "Reconnect the saved USB power device '$($dev.InstanceName)'."
                 }
             }
         }
@@ -286,69 +510,34 @@ if ($RevertAll) {
         Add-StepResult $failedSteps "UsbHubPower" $_.Exception.Message
     }
 
-    # 3. Restore ONLY the recorded target USB adapter (IP/DHCP/Route/Metric/Profile)
+    # 3. Restore only adapters whose identity matches a saved snapshot.
     try {
-        $targetAd = $null
-        if ($backup -and $backup.Adapter -and $backup.Adapter.Name) {
-            $targetAd = Get-NetAdapter -Name $backup.Adapter.Name -ErrorAction SilentlyContinue
+        $liveAdapters = @(Get-NetAdapter -ErrorAction Stop)
+        $namedAdapter = if ($AdapterName) { $liveAdapters | Where-Object Name -eq $AdapterName }
+        $adapterBackups = @($backup.Adapters | Where-Object {
+            if (-not $_) { return $false }
+            if ($namedAdapter) { return (Test-RecordedAdapter $namedAdapter $_) }
+            return (-not $AdapterName -or $_.Name -eq $AdapterName)
+        })
+        if ($adapterBackups.Count -eq 0) {
+            if ($AdapterName) { throw "No saved network settings for '$AdapterName'." }
+            Add-StepResult $skippedSteps "NetworkAdapter" "No saved network settings"
         }
-        if (-not $targetAd) {
-            $targetAd = Select-TargetUsbAdapter $AdapterName (-not $NoPause)
-        }
-
-        if ($targetAd) {
-            $selectedAdapterNameForReport = $targetAd.Name
-            $adBak = if ($backup -and $backup.Adapter) { $backup.Adapter } else { $null }
-
-            Remove-NetIPAddress -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -Confirm:$false -ErrorAction SilentlyContinue
-            Remove-NetRoute -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -DestinationPrefix "0.0.0.0/0" -Confirm:$false -ErrorAction SilentlyContinue
-
-            if ($adBak -and $adBak.OriginalDhcp -eq "Disabled" -and $adBak.OriginalIPv4) {
-                Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -Dhcp Disabled -ErrorAction SilentlyContinue
-                $newIpArgs = @{
-                    InterfaceIndex = $targetAd.InterfaceIndex
-                    IPAddress      = $adBak.OriginalIPv4
-                    PrefixLength   = [int]$adBak.OriginalPrefixLength
-                }
-                if (-not [string]::IsNullOrWhiteSpace($adBak.OriginalGateway)) {
-                    $newIpArgs["DefaultGateway"] = $adBak.OriginalGateway
-                }
-                New-NetIPAddress @newIpArgs -ErrorAction SilentlyContinue | Out-Null
-            } else {
-                Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -Dhcp Enabled -ErrorAction SilentlyContinue
+        foreach ($record in $adapterBackups) {
+            try {
+                $found = @($liveAdapters | Where-Object { Test-RecordedAdapter $_ $record })
+                if ($found.Count -ne 1) { throw "Reconnect saved USB adapter '$($record.Name)' to finish its restore." }
+                $selectedAdapterNameForReport = $found[0].Name
+                Restore-AdapterSnapshot $found[0] $record
+                Add-StepResult $completedSteps "NetworkAdapter" "Restored '$selectedAdapterNameForReport'"
+            } catch {
+                Add-StepResult $failedSteps "NetworkAdapter" $_.Exception.Message
+                Write-Warning $_.Exception.Message
             }
-
-            if ($adBak -and $adBak.OriginalAutoMetricV4 -eq "Disabled" -and $adBak.OriginalMetricV4) {
-                Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -InterfaceMetric ([int]$adBak.OriginalMetricV4) -ErrorAction SilentlyContinue
-            } else {
-                Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -AutomaticMetric Enabled -ErrorAction SilentlyContinue
-            }
-
-            if ($adBak -and $adBak.OriginalAutoMetricV6 -eq "Disabled" -and $adBak.OriginalMetricV6) {
-                Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv6 -InterfaceMetric ([int]$adBak.OriginalMetricV6) -ErrorAction SilentlyContinue
-            } else {
-                Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv6 -AutomaticMetric Enabled -ErrorAction SilentlyContinue
-            }
-
-            if ($adBak -and $adBak.OriginalDns -and @($adBak.OriginalDns).Count -gt 0) {
-                Set-DnsClientServerAddress -InterfaceIndex $targetAd.InterfaceIndex -ServerAddresses @($adBak.OriginalDns) -ErrorAction SilentlyContinue
-            } else {
-                Set-DnsClientServerAddress -InterfaceIndex $targetAd.InterfaceIndex -ResetServerAddresses -ErrorAction SilentlyContinue
-            }
-
-            if ($adBak -and $adBak.OriginalNetworkCategory) {
-                Set-NetConnectionProfile -InterfaceIndex $targetAd.InterfaceIndex -NetworkCategory $adBak.OriginalNetworkCategory -ErrorAction SilentlyContinue
-            }
-
-            Write-Host "[OK] Adapter '$($targetAd.Name)' restored from saved backup." -ForegroundColor Green
-            Add-StepResult $completedSteps "NetworkAdapter" "Restored '$($targetAd.Name)' to original IP/DHCP/metric/profile"
-        } else {
-            Write-Host "[SKIP] Target USB adapter is not currently connected." -ForegroundColor Yellow
-            Add-StepResult $skippedSteps "NetworkAdapter" "USB adapter not currently connected"
         }
     } catch {
-        Write-Host "[FAIL] Adapter restore: $($_.Exception.Message)" -ForegroundColor Red
         Add-StepResult $failedSteps "NetworkAdapter" $_.Exception.Message
+        Write-Warning $_.Exception.Message
     }
 
     # 4. Restore Apollo sunshine.conf & apps.json from original snapshot if present
@@ -356,16 +545,16 @@ if ($RevertAll) {
         $configDir = "C:\Program Files\Apollo\config"
         if ($backup -and $backup.Apollo -and (Test-Path $configDir)) {
             $restoredApollo = @()
-            if ($backup.Apollo.OriginalConfBackup -and (Test-Path $backup.Apollo.OriginalConfBackup)) {
-                Copy-Item -Path $backup.Apollo.OriginalConfBackup -Destination (Join-Path $configDir "sunshine.conf") -Force
+            if ($backup.Apollo.OriginalConfBackup) {
+                Copy-Item -LiteralPath $backup.Apollo.OriginalConfBackup -Destination (Join-Path $configDir "sunshine.conf") -Force -ErrorAction Stop
                 $restoredApollo += "sunshine.conf"
             }
-            if ($backup.Apollo.OriginalAppsBackup -and (Test-Path $backup.Apollo.OriginalAppsBackup)) {
-                Copy-Item -Path $backup.Apollo.OriginalAppsBackup -Destination (Join-Path $configDir "apps.json") -Force
+            if ($backup.Apollo.OriginalAppsBackup) {
+                Copy-Item -LiteralPath $backup.Apollo.OriginalAppsBackup -Destination (Join-Path $configDir "apps.json") -Force -ErrorAction Stop
                 $restoredApollo += "apps.json"
             }
             if ($restoredApollo.Count -gt 0) {
-                Restart-Service -Name "ApolloService" -Force -ErrorAction SilentlyContinue
+                Restart-Service -Name "ApolloService" -Force -ErrorAction Stop
                 Write-Host "[OK] Restored Apollo config: $($restoredApollo -join ', ')" -ForegroundColor Green
                 Add-StepResult $completedSteps "ApolloConfig" "Restored $($restoredApollo -join ', ')"
             } else {
@@ -380,12 +569,14 @@ if ($RevertAll) {
     }
 
     # 5. Restore HKCU (if running directly as admin in same user context)
-    try {
-        $hkcuMsg = Restore-UserHkcuFromBackup $UserBackupPath
-        Write-Host "[OK] $hkcuMsg" -ForegroundColor Green
-        Add-StepResult $completedSteps "UserDisplayPrefs" $hkcuMsg
-    } catch {
-        Add-StepResult $failedSteps "UserDisplayPrefs" $_.Exception.Message
+    if (-not $SkipUserPrefs) {
+        try {
+            $hkcuMsg = Restore-UserHkcuFromBackup $UserBackupPath
+            Write-Host "[OK] $hkcuMsg" -ForegroundColor Green
+            Add-StepResult $completedSteps "UserDisplayPrefs" $hkcuMsg
+        } catch {
+            Add-StepResult $failedSteps "UserDisplayPrefs" $_.Exception.Message
+        }
     }
 
     $rep = Save-RunReport "Revert"
@@ -401,79 +592,46 @@ Write-Host "============================================================" -Foreg
 Write-Host "  Android USB Display - Stateful Install & Optimizer" -ForegroundColor White
 Write-Host "============================================================" -ForegroundColor Cyan
 
-$existingBackup = Read-JsonFile $machineBackup
-$backupDirty = $false
 if (-not $existingBackup) {
     $existingBackup = [PSCustomObject]@{
         CapturedAt          = (Get-Date).ToString("o")
         UsbSelectiveSuspend = $null
         UsbPowerDevices     = @()
-        Adapter             = $null
+        Adapters            = @()
         Apollo              = $null
     }
-    $backupDirty = $true
 }
 
 New-Item -ItemType Directory -Path $dlDir -Force | Out-Null
 
-# 1. Check / Download Apollo, Artemis, and standalone ADB (offline-first if already present)
-Write-Host "`n[1/7] Checking Apollo, Artemis, and standalone ADB..." -ForegroundColor Yellow
-$apolloExe  = Get-ChildItem -Path $dlDir -Filter "Apollo-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-$artemisApk = Get-ChildItem -Path $dlDir -Filter "artemis-*.apk" -ErrorAction SilentlyContinue | Select-Object -First 1
-$headers    = @{ "User-Agent" = "Android-USB-Display-Installer" }
-
-try {
-    $hasAdb = [bool](Get-Command adb -ErrorAction SilentlyContinue) -or
-              (Test-Path "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe") -or
-              (Test-Path (Join-Path $dlDir "platform-tools\adb.exe")) -or
-              (Test-Path "C:\platform-tools\adb.exe")
-    if (-not $hasAdb) {
-        Write-Host "      Downloading standalone Google Platform-Tools (~6 MB)..." -ForegroundColor Cyan
-        $ptZip = Join-Path $dlDir "platform-tools-latest-windows.zip"
-        Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $ptZip -UseBasicParsing -ErrorAction Stop
-        Expand-Archive -Path $ptZip -DestinationPath $dlDir -Force
-        Remove-Item $ptZip -Force -ErrorAction SilentlyContinue
-        Write-Host "[OK] Standalone ADB installed to downloads\platform-tools\adb.exe" -ForegroundColor Green
-    } else {
-        Write-Host "[OK] ADB available." -ForegroundColor Green
-    }
-
-    if (-not $apolloExe -and -not (Test-Path "C:\Program Files\Apollo\config")) {
-        Write-Host "      Fetching latest Apollo release..." -ForegroundColor Cyan
-        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ClassicOldSong/Apollo/releases/latest" -Headers $headers -ErrorAction Stop
-        $asset = $rel.assets | Where-Object { $_.name -like "*.exe" } | Select-Object -First 1
-        if ($asset) {
-            $out = Join-Path $dlDir $asset.name
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $out -UseBasicParsing -ErrorAction Stop
-            $apolloExe = Get-Item $out
-            Write-Host "[OK] Downloaded $($asset.name)" -ForegroundColor Green
+# 1. Prepare optional, pinned automation dependencies.
+Write-Host "`n[1/7] Checking pinned Artemis and ADB dependencies..." -ForegroundColor Yellow
+foreach ($dependency in "Artemis", "PlatformTools") {
+    try {
+        $verifiedPath = if ($dependency -eq "PlatformTools") {
+            Get-VerifiedPlatformTools -Install
+        } else {
+            Get-VerifiedDependencyFile $dependency -Download
         }
-    }
-
-    if (-not $artemisApk) {
-        Write-Host "      Fetching latest Artemis APK..." -ForegroundColor Cyan
-        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ClassicOldSong/moonlight-android/releases/latest" -Headers $headers -ErrorAction Stop
-        $asset = $rel.assets | Where-Object { $_.name -like "*.apk" } | Select-Object -First 1
-        if ($asset) {
-            $out = Join-Path $dlDir $asset.name
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $out -UseBasicParsing -ErrorAction Stop
-            $artemisApk = Get-Item $out
-            Write-Host "[OK] Downloaded $($asset.name)" -ForegroundColor Green
+        if ($verifiedPath) {
+            Add-StepResult $completedSteps $dependency "Verified $verifiedPath"
+        } else {
+            Add-StepResult $skippedSteps $dependency "No pinned file available. Use a separately installed copy or configure dependency-hashes.json."
         }
+    } catch {
+        Write-Host "[FAIL] ${dependency}: $($_.Exception.Message)" -ForegroundColor Red
+        Add-StepResult $failedSteps $dependency $_.Exception.Message
     }
-    Add-StepResult $completedSteps "Dependencies" "Apollo, Artemis, and ADB verified"
-} catch {
-    Write-Host "[WARN] Download check failed (offline?): $($_.Exception.Message)" -ForegroundColor Yellow
-    Add-StepResult $failedSteps "Dependencies" $_.Exception.Message
 }
 
 # 2. Install Apollo if missing
 Write-Host "`n[2/7] Checking Apollo installation..." -ForegroundColor Yellow
 try {
     if (-not (Test-Path "C:\Program Files\Apollo\config")) {
+        $apolloExe = Get-VerifiedDependencyFile "Apollo" -Download
         if ($apolloExe) {
             Write-Host "      Launching Apollo setup (keep Virtual Display Driver checked)..." -ForegroundColor Cyan
-            $apProc = Start-Process -FilePath $apolloExe.FullName -Wait -PassThru
+            $apProc = Start-Process -FilePath $apolloExe -Wait -PassThru -ErrorAction Stop
             Start-Sleep -Seconds 3
             $initSvc = Get-Service -Name "ApolloService" -ErrorAction SilentlyContinue
             if ($initSvc -and $initSvc.Status -ne "Running") {
@@ -486,8 +644,8 @@ try {
                 Add-StepResult $failedSteps "ApolloInstall" "Apollo setup did not create config directory (exit=$($apProc.ExitCode))"
             }
         } else {
-            Write-Host "[FAIL] Apollo installer missing and Apollo not installed." -ForegroundColor Red
-            Add-StepResult $failedSteps "ApolloInstall" "Apollo installer missing"
+            Write-Host "[FAIL] No verified Apollo installer. Install Apollo separately or configure dependency-hashes.json." -ForegroundColor Red
+            Add-StepResult $failedSteps "ApolloInstall" "No verified Apollo installer"
         }
     } else {
         Write-Host "[OK] Apollo already installed." -ForegroundColor Green
@@ -509,13 +667,15 @@ if (Test-Path $configDir) {
         if (-not $existingBackup.Apollo) {
             $origConfBak = Join-Path $machineStateDir "sunshine.conf.orig"
             $origAppsBak = Join-Path $machineStateDir "apps.json.orig"
-            if (Test-Path $confFile) { Copy-Item $confFile $origConfBak -Force }
-            if (Test-Path $appsFile) { Copy-Item $appsFile $origAppsBak -Force }
+            $hasOriginalConf = Test-Path -LiteralPath $confFile -PathType Leaf
+            $hasOriginalApps = Test-Path -LiteralPath $appsFile -PathType Leaf
+            if ($hasOriginalConf) { Copy-Item -LiteralPath $confFile -Destination $origConfBak -Force -ErrorAction Stop }
+            if ($hasOriginalApps) { Copy-Item -LiteralPath $appsFile -Destination $origAppsBak -Force -ErrorAction Stop }
             $existingBackup.Apollo = [PSCustomObject]@{
-                OriginalConfBackup = if (Test-Path $origConfBak) { $origConfBak } else { $null }
-                OriginalAppsBackup = if (Test-Path $origAppsBak) { $origAppsBak } else { $null }
+                OriginalConfBackup = if ($hasOriginalConf) { $origConfBak } else { $null }
+                OriginalAppsBackup = if ($hasOriginalApps) { $origAppsBak } else { $null }
             }
-            $backupDirty = $true
+            Write-JsonFile $machineBackup $existingBackup
         }
 
         # Non-destructive line-by-line merge for sunshine.conf
@@ -599,34 +759,35 @@ if (Test-Path $configDir) {
 # 4. Save original USB power state & disable USB Selective Suspend + Hub sleep
 Write-Host "`n[4/7] Disabling USB Selective Suspend & Hub power saving..." -ForegroundColor Yellow
 try {
-    $usbSubgroup = "2a737441-1930-4402-8d77-b2bebba308a3"
-    $usbSuspend  = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
-
+    $scheme = Get-ActivePowerScheme
+    $powerBackupChanged = $false
     if (-not $existingBackup.UsbSelectiveSuspend) {
-        $existingBackup.UsbSelectiveSuspend = Get-UsbSelectiveSuspendIndices
-        $backupDirty = $true
+        $existingBackup.UsbSelectiveSuspend = Get-UsbSelectiveSuspendIndices $scheme
+        $powerBackupChanged = $true
+    } elseif (-not $existingBackup.UsbSelectiveSuspend.Scheme -or $existingBackup.UsbSelectiveSuspend.Scheme -ne $scheme) {
+        throw "The saved USB power settings do not identify the active scheme. Revert the saved changes before reconfiguring USB power."
     }
 
-    powercfg /setacvalueindex SCHEME_CURRENT $usbSubgroup $usbSuspend 0 | Out-Null
-    powercfg /setdcvalueindex SCHEME_CURRENT $usbSubgroup $usbSuspend 0 | Out-Null
-    powercfg /setactive SCHEME_CURRENT | Out-Null
-
-    $hubs = Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction SilentlyContinue |
+    $hubs = Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction Stop |
             Where-Object { $_.InstanceName -match "USB\\ROOT_HUB|RNDIS|NCM|VID_04E8" }
     $recordedNames = @($existingBackup.UsbPowerDevices | ForEach-Object { $_.InstanceName })
-    $disabledCount = 0
-    foreach ($h in $hubs) {
-        if ($h.Enable -eq $true) {
-            if ($recordedNames -notcontains $h.InstanceName) {
-                $existingBackup.UsbPowerDevices = @($existingBackup.UsbPowerDevices) + @(
-                    [PSCustomObject]@{ InstanceName = $h.InstanceName; OriginalEnable = $true }
-                )
-                $recordedNames += $h.InstanceName
-                $backupDirty = $true
-            }
-            Set-CimInstance -InputObject $h -Property @{ Enable = $false } -ErrorAction SilentlyContinue
-            $disabledCount++
+    $enabledHubs = @($hubs | Where-Object { $_.Enable -eq $true })
+    foreach ($h in $enabledHubs) {
+        if ($recordedNames -notcontains $h.InstanceName) {
+            $existingBackup.UsbPowerDevices = @($existingBackup.UsbPowerDevices) + @(
+                [PSCustomObject]@{ InstanceName = $h.InstanceName; OriginalEnable = $true }
+            )
+            $recordedNames += $h.InstanceName
+            $powerBackupChanged = $true
         }
+    }
+    if ($powerBackupChanged) { Write-JsonFile $machineBackup $existingBackup }
+
+    Set-UsbSelectiveSuspend $scheme 0 0
+    $disabledCount = 0
+    foreach ($h in $enabledHubs) {
+        Set-CimInstance -InputObject $h -Property @{ Enable = $false } -ErrorAction Stop
+        $disabledCount++
     }
     Write-Host "[OK] USB Selective Suspend disabled (AC+DC) | $disabledCount USB device power hooks disabled." -ForegroundColor Green
     Add-StepResult $completedSteps "UsbPower" "USB Selective Suspend disabled, $disabledCount USB devices adjusted"
@@ -643,62 +804,46 @@ try {
         $selectedAdapterNameForReport = $targetAd.Name
         Write-Host "      Target Adapter : $($targetAd.Name) ($($targetAd.InterfaceDescription))" -ForegroundColor Cyan
 
-        # Capture first-ever original state for THIS selected adapter
-        if (-not $existingBackup.Adapter -or $existingBackup.Adapter.Name -ne $targetAd.Name) {
-            $ifV4 = Get-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
-            $ifV6 = Get-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue
-            $ipV4 = Get-NetIPAddress -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-                    Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -notlike "127.*" } | Select-Object -First 1
-            $gwV4 = (Get-NetRoute -InterfaceIndex $targetAd.InterfaceIndex -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue | Select-Object -First 1).NextHop
-            $dns  = (Get-DnsClientServerAddress -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses
-            $prof = (Get-NetConnectionProfile -InterfaceIndex $targetAd.InterfaceIndex -ErrorAction SilentlyContinue).NetworkCategory
+        if (-not $targetAd.InterfaceGuid) { throw "USB adapter '$($targetAd.Name)' has no interface GUID." }
+        $matchingBackups = @($existingBackup.Adapters | Where-Object { Test-RecordedAdapter $targetAd $_ })
+        if ($matchingBackups.Count -gt 1) { throw "Multiple snapshots match '$($targetAd.Name)'." }
 
-            $existingBackup.Adapter = [PSCustomObject]@{
-                Name                    = $targetAd.Name
-                InterfaceDescription    = $targetAd.InterfaceDescription
-                MacAddress              = $targetAd.MacAddress
-                OriginalDhcp            = if ($ifV4) { $ifV4.Dhcp.ToString() } else { "Enabled" }
-                OriginalIPv4            = if ($ipV4) { $ipV4.IPAddress } else { $null }
-                OriginalPrefixLength    = if ($ipV4) { [int]$ipV4.PrefixLength } else { 24 }
-                OriginalGateway         = $gwV4
-                OriginalDns             = if ($dns) { @($dns) } else { @() }
-                OriginalMetricV4        = if ($ifV4) { [int]$ifV4.InterfaceMetric } else { $null }
-                OriginalAutoMetricV4    = if ($ifV4) { $ifV4.AutomaticMetric.ToString() } else { "Enabled" }
-                OriginalMetricV6        = if ($ifV6) { [int]$ifV6.InterfaceMetric } else { $null }
-                OriginalAutoMetricV6    = if ($ifV6) { $ifV6.AutomaticMetric.ToString() } else { "Enabled" }
-                OriginalNetworkCategory = if ($prof) { $prof.ToString() } else { "Public" }
-            }
-            $backupDirty = $true
-        }
-
-        if ($UseDhcp) {
-            Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
-            Write-Host "[OK] '$($targetAd.Name)' set to DHCP." -ForegroundColor Yellow
-            Add-StepResult $completedSteps "NetworkAdapter" "Set '$($targetAd.Name)' to DHCP"
+        $before = Get-AdapterSnapshot $targetAd
+        if ($matchingBackups.Count -eq 0) {
+            $record = $before.PSObject.Copy()
+            $existingBackup.Adapters = @($existingBackup.Adapters) + $record
         } else {
-            $curIp = Get-NetIPAddress -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-                     Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -notlike "127.*" } | Select-Object -First 1
-            if ($curIp -and $curIp.IPAddress -match "^(\d+\.\d+\.\d+)\.(\d+)$") {
-                $prefix = $Matches[1]
-                $targetIp = "$prefix.200"
-                $gw = (Get-NetRoute -InterfaceIndex $targetAd.InterfaceIndex -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue | Select-Object -First 1).NextHop
-                if ($gw -eq $targetIp) { $targetIp = "$prefix.201" }
+            $record = $matchingBackups[0]
+        }
+        if (-not $record.InterfaceGuid) {
+            $record | Add-Member -NotePropertyName "InterfaceGuid" -NotePropertyValue ([string]$targetAd.InterfaceGuid)
+        }
+        if ($UseDhcp -and $before.OriginalDhcp -ne "Enabled") {
+            $before.DhcpChanged = $true
+            if ($record.PSObject.Properties["DhcpChanged"]) { $record.DhcpChanged = $true }
+        }
+        Write-JsonFile $machineBackup $existingBackup
 
-                if ($curIp.IPAddress -ne $targetIp -or $curIp.PrefixOrigin -eq "Dhcp" -or -not [string]::IsNullOrEmpty($gw)) {
-                    Remove-NetIPAddress -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -Confirm:$false -ErrorAction SilentlyContinue
-                    Remove-NetRoute -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -DestinationPrefix "0.0.0.0/0" -Confirm:$false -ErrorAction SilentlyContinue
-                    Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -Dhcp Disabled -ErrorAction Stop
-                    New-NetIPAddress -InterfaceIndex $targetAd.InterfaceIndex -IPAddress $targetIp -PrefixLength 24 -ErrorAction Stop | Out-Null
-                }
-                Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -InterfaceMetric 9999 -ErrorAction SilentlyContinue
-                Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv6 -InterfaceMetric 9999 -ErrorAction SilentlyContinue
-                Set-NetConnectionProfile -InterfaceIndex $targetAd.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue
-                Write-Host "[OK] '$($targetAd.Name)' -> Static $targetIp/24 (No Gateway, Metric=9999, Private)." -ForegroundColor Green
-                Add-StepResult $completedSteps "NetworkAdapter" "'$($targetAd.Name)' -> Static $targetIp/24 (No Gateway, Metric=9999, Private)"
-            } else {
-                Write-Host "[SKIP] '$($targetAd.Name)' has no valid non-APIPA IPv4 yet. Enable USB Tethering on phone and re-run." -ForegroundColor Yellow
-                Add-StepResult $skippedSteps "NetworkAdapter" "'$($targetAd.Name)' has no valid IPv4 yet"
+        try {
+            if ($before.DhcpChanged) {
+                Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
             }
+            Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv4 -InterfaceMetric 9999 -ErrorAction Stop
+            if ($before.OriginalAutoMetricV6) {
+                Set-NetIPInterface -InterfaceIndex $targetAd.InterfaceIndex -AddressFamily IPv6 -InterfaceMetric 9999 -ErrorAction Stop
+            }
+            if ($before.OriginalNetworkCategory -eq "Public") {
+                Set-NetConnectionProfile -InterfaceIndex $targetAd.InterfaceIndex -NetworkCategory Private -ErrorAction Stop
+            }
+            Add-StepResult $completedSteps "NetworkAdapter" "'$($targetAd.Name)' prefers other routes; existing IP assignment retained unless -UseDhcp was specified."
+        } catch {
+            $applyError = $_.Exception.Message
+            try {
+                Restore-AdapterSnapshot $targetAd $before
+            } catch {
+                throw "Adapter configuration failed: $applyError. Immediate restore also failed: $($_.Exception.Message). The saved backup is available for retry."
+            }
+            throw "Adapter configuration failed and the previous settings were restored: $applyError"
         }
     } else {
         Write-Host "[SKIP] No Android USB tethering adapter connected right now." -ForegroundColor Gray
@@ -709,17 +854,13 @@ try {
     Add-StepResult $failedSteps "NetworkAdapter" $_.Exception.Message
 }
 
-# Persist machine state backup cleanly
-if ($backupDirty) {
-    Write-JsonFile $machineBackup $existingBackup
-}
-
 # 6. Configure ApolloService crash recovery & restart
 Write-Host "`n[6/7] Configuring ApolloService recovery and restarting..." -ForegroundColor Yellow
 try {
     $svc = Get-Service -Name "ApolloService" -ErrorAction SilentlyContinue
     if ($svc) {
         sc.exe failure ApolloService reset= 60 actions= restart/2000/restart/2000/restart/5000 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "sc.exe failed to configure ApolloService recovery (exit $LASTEXITCODE)." }
         Restart-Service -Name "ApolloService" -Force -ErrorAction Stop
         Start-Sleep -Seconds 3
         $svc = Get-Service -Name "ApolloService"
@@ -739,20 +880,16 @@ try {
 
 # 7. User AMOLED protection (if running directly as admin in same user context)
 Write-Host "`n[7/7] Windows AMOLED Burn-in Protection..." -ForegroundColor Yellow
-if (-not $SkipAmoledProtection) {
+if (-not $SkipAmoledProtection -and -not $SkipUserPrefs) {
     try {
-        Save-UserHkcuBackupIfNeeded $UserBackupPath | Out-Null
-        Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "MMTaskbarEnabled" -Type DWord -Value 0 -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "SCRNSAVE.EXE" -Value "C:\Windows\System32\scrnsave.scr" -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "ScreenSaveActive" -Value "1" -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "ScreenSaveTimeOut" -Value "600" -ErrorAction SilentlyContinue
+        Set-UserDisplayPrefs $UserBackupPath
         Write-Host "[OK] Secondary taskbar hidden & 10-min blank screensaver applied (original values backed up)." -ForegroundColor Green
         Add-StepResult $completedSteps "UserDisplayPrefs" "AMOLED taskbar & screensaver applied with backup"
     } catch {
         Add-StepResult $failedSteps "UserDisplayPrefs" $_.Exception.Message
     }
 } else {
-    Add-StepResult $skippedSteps "UserDisplayPrefs" "Skipped per -SkipAmoledProtection"
+    Add-StepResult $skippedSteps "UserDisplayPrefs" "User preferences handled separately or disabled"
 }
 
 $rep = Save-RunReport "Install"
@@ -777,3 +914,6 @@ if (-not $NoPause) {
     Read-Host "Press Enter to close" | Out-Null
 }
 if ($failedSteps.Count -gt 0) { exit 1 } else { exit 0 }
+} finally {
+    $operationLock.Dispose()
+}

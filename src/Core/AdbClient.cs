@@ -3,10 +3,13 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Xml;
 
 namespace AndroidUsbDisplay.Core
@@ -22,6 +25,14 @@ namespace AndroidUsbDisplay.Core
 
         public string FindAdbPath()
         {
+            string ignoredError;
+            return FindAdbPath(out ignoredError);
+        }
+
+        public string FindAdbPath(out string adbError)
+        {
+            adbError = "";
+            string managedAdb = Path.GetFullPath(Path.Combine(_rootDir, "downloads", "platform-tools", "adb.exe"));
             string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
             foreach (var dir in pathEnv.Split(';'))
             {
@@ -29,7 +40,11 @@ namespace AndroidUsbDisplay.Core
                 {
                     if (string.IsNullOrWhiteSpace(dir)) continue;
                     string candidate = Path.Combine(dir.Trim(), "adb.exe");
-                    if (File.Exists(candidate)) return candidate;
+                    if (File.Exists(candidate) &&
+                        !string.Equals(Path.GetFullPath(candidate), managedAdb, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return candidate;
+                    }
                 }
                 catch { }
             }
@@ -41,16 +56,14 @@ namespace AndroidUsbDisplay.Core
             {
                 Path.Combine(localAppData, "Android", "Sdk", "platform-tools", "adb.exe"),
                 @"C:\platform-tools\adb.exe",
-                Path.Combine(userProfile, ".android", "platform-tools", "adb.exe"),
-                Path.Combine(_rootDir, "downloads", "platform-tools", "adb.exe"),
-                Path.Combine(_rootDir, "platform-tools", "adb.exe")
+                Path.Combine(userProfile, ".android", "platform-tools", "adb.exe")
             };
 
             foreach (var c in candidates)
             {
                 if (File.Exists(c)) return c;
             }
-            return null;
+            return FindVerifiedManagedAdb(_rootDir, out adbError);
         }
 
         public AdbExecResult RunAdbRaw(string adbPath, string args, int timeoutMs)
@@ -164,7 +177,7 @@ namespace AndroidUsbDisplay.Core
 
             if (!string.IsNullOrWhiteSpace(pinnedSerial))
             {
-                var pinned = devices.FirstOrDefault(d => string.Equals(d.Serial, pinnedSerial, StringComparison.OrdinalIgnoreCase));
+                var pinned = devices.FirstOrDefault(d => string.Equals(d.Serial, pinnedSerial, StringComparison.Ordinal));
                 if (pinned != null)
                 {
                     if (string.Equals(pinned.State, "device", StringComparison.OrdinalIgnoreCase))
@@ -172,6 +185,12 @@ namespace AndroidUsbDisplay.Core
                     reason = "Pinned device " + pinned.Serial + " is " + pinned.State;
                     return null;
                 }
+
+                selectionRequired = devices.Count > 0;
+                reason = devices.Count > 0
+                    ? "Pinned device " + pinnedSerial + " is not connected (" + devices.Count + " other device(s) detected — select target device)."
+                    : "Pinned device " + pinnedSerial + " is not connected.";
+                return null;
             }
 
             if (ready.Count == 1 && devices.Count == 1)
@@ -198,9 +217,14 @@ namespace AndroidUsbDisplay.Core
         public AndroidDeviceStatus InspectDevice(bool allowAdb, string pinnedSerial)
         {
             var st = new AndroidDeviceStatus();
-            string adb = FindAdbPath();
+            string adbError;
+            string adb = FindAdbPath(out adbError);
             st.AdbPath = adb;
             st.AdbFound = !string.IsNullOrEmpty(adb);
+            if (!st.AdbFound && !string.IsNullOrEmpty(adbError))
+            {
+                st.LastAdbError = adbError;
+            }
             if (!allowAdb || !st.AdbFound) return st;
 
             var devExec = RunAdbRaw(adb, "devices -l", 8000);
@@ -230,7 +254,7 @@ namespace AndroidUsbDisplay.Core
                          "echo ART=$(pm path com.limelight.noir 2>/dev/null); " +
                          "echo FOC=$(dumpsys window 2>/dev/null | grep mCurrentFocus | head -n 1); " +
                          "echo BAT=$(dumpsys battery 2>/dev/null | grep -E 'level:|temperature:' | head -n 2 | tr '\\n' ' '); " +
-                         "echo UIP=$(ip -4 addr show usb0 2>/dev/null; ip -4 addr show rndis0 2>/dev/null; ip -4 addr show ncm0 2>/dev/null | tr '\\n' ' ')\"";
+                         "echo UIP=$({ ip -4 addr show usb0 2>/dev/null; ip -4 addr show rndis0 2>/dev/null; ip -4 addr show ncm0 2>/dev/null; } | tr '\\n' ' ')\"";
 
             var tele = RunForDevice(adb, target.Serial, cmd, 6000);
             if (!tele.Success)
@@ -275,15 +299,13 @@ namespace AndroidUsbDisplay.Core
             }
 
             string uip = ExtractLine(raw, "UIP=");
-            var mIp = Regex.Match(uip, @"inet\s+(\d+\.\d+\.\d+\.\d+)");
+            var mIp = Regex.Match(uip, @"\binet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)");
             if (mIp.Success)
             {
                 st.PhoneUsbIp = mIp.Groups[1].Value;
-            }
-            else
-            {
-                var mAny = Regex.Match(raw, @"inet\s+(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)/24");
-                if (mAny.Success) st.PhoneUsbIp = mAny.Groups[1].Value;
+                int prefix;
+                if (int.TryParse(mIp.Groups[2].Value, out prefix) && prefix >= 0 && prefix <= 32)
+                    st.PhoneUsbPrefixLength = prefix;
             }
 
             return st;
@@ -342,7 +364,22 @@ namespace AndroidUsbDisplay.Core
             var doc = DumpUi(adb, serial, "aud_teth.xml");
             if (doc != null)
             {
-                var usbNode = doc.SelectSingleNode("//node[contains(@text,'USB')]");
+                XmlNode usbNode = null;
+                var allNodes = doc.SelectNodes("//node");
+                if (allNodes != null)
+                {
+                    foreach (XmlNode n in allNodes)
+                    {
+                        string t = GetAttr(n, "text");
+                        string d = GetAttr(n, "content-desc");
+                        if (t.IndexOf("USB", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            d.IndexOf("USB", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            usbNode = n;
+                            break;
+                        }
+                    }
+                }
                 int[] uBounds = usbNode != null ? ParseBounds(GetAttr(usbNode, "bounds")) : null;
                 if (uBounds != null)
                 {
@@ -371,14 +408,20 @@ namespace AndroidUsbDisplay.Core
                         bool isChecked = GetAttr(best, "checked") == "true";
                         if (isChecked)
                         {
-                            RunForDevice(adb, serial, string.Format("shell input tap {0} {1}", sc[0], sc[1]), 4000);
+                            var tapOff = RunForDevice(adb, serial, string.Format("shell input tap {0} {1}", sc[0], sc[1]), 4000);
+                            if (!tapOff.Success)
+                                return new ActionResult { Success = false, Message = "USB Tethering tap failed: " + tapOff.ErrorSummary };
                             Thread.Sleep(2500);
-                            RunForDevice(adb, serial, string.Format("shell input tap {0} {1}", sc[0], sc[1]), 4000);
+                            var tapOn = RunForDevice(adb, serial, string.Format("shell input tap {0} {1}", sc[0], sc[1]), 4000);
+                            if (!tapOn.Success)
+                                return new ActionResult { Success = false, Message = "USB Tethering tap failed: " + tapOn.ErrorSummary };
                             Thread.Sleep(3500);
                         }
                         else
                         {
-                            RunForDevice(adb, serial, string.Format("shell input tap {0} {1}", sc[0], sc[1]), 4000);
+                            var tapOn = RunForDevice(adb, serial, string.Format("shell input tap {0} {1}", sc[0], sc[1]), 4000);
+                            if (!tapOn.Success)
+                                return new ActionResult { Success = false, Message = "USB Tethering tap failed: " + tapOn.ErrorSummary };
                             Thread.Sleep(3500);
                         }
                         return new ActionResult { Success = true, Message = "USB Tethering refreshed on " + serial };
@@ -390,63 +433,24 @@ namespace AndroidUsbDisplay.Core
 
         public static int[] FindHostCardTapPoint(XmlDocument pcViewDoc, string expectedHostName, out bool isAmbiguous, out List<string> foundHosts)
         {
-            isAmbiguous = false;
             foundHosts = new List<string>();
+            isAmbiguous = false;
             if (pcViewDoc == null) return null;
 
-            var textNodes = pcViewDoc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_text']");
-            var imgNodes = pcViewDoc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_image']");
-
-            if (textNodes != null)
+            var labels = pcViewDoc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_text']");
+            var matches = new List<XmlNode>();
+            string expected = (expectedHostName ?? "").Trim();
+            foreach (XmlNode label in labels)
             {
-                foreach (XmlNode tn in textNodes)
-                {
-                    string hostText = GetAttr(tn, "text").Trim();
-                    if (!string.IsNullOrEmpty(hostText)) foundHosts.Add(hostText);
-                }
-
-                // Exact match on expectedHostName (case-insensitive)
-                foreach (XmlNode tn in textNodes)
-                {
-                    string hostText = GetAttr(tn, "text").Trim();
-                    if (!string.IsNullOrWhiteSpace(expectedHostName) &&
-                        string.Equals(hostText, expectedHostName.Trim(), StringComparison.OrdinalIgnoreCase))
-                    {
-                        int[] tb = ParseBounds(GetAttr(tn, "bounds"));
-                        if (tb != null)
-                        {
-                            // Prefer the grid_image whose horizontal span aligns with this host text
-                            if (imgNodes != null)
-                            {
-                                int tMidX = (tb[0] + tb[2]) / 2;
-                                foreach (XmlNode im in imgNodes)
-                                {
-                                    int[] ib = ParseBounds(GetAttr(im, "bounds"));
-                                    if (ib != null && tMidX >= ib[0] && tMidX <= ib[2] && ib[3] <= tb[1] + 40)
-                                    {
-                                        return new[] { (ib[0] + ib[2]) / 2, (ib[1] + ib[3]) / 2 };
-                                    }
-                                }
-                            }
-                            return new[] { (tb[0] + tb[2]) / 2, (tb[1] + tb[3]) / 2 };
-                        }
-                    }
-                }
+                string host = GetAttr(label, "text").Trim();
+                if (host.Length == 0) continue;
+                foundHosts.Add(host);
+                if (string.Equals(host, expected, StringComparison.OrdinalIgnoreCase)) matches.Add(label);
             }
-
-            // If multiple hosts exist and expectedHostName did not match any, mark ambiguous!
-            if (foundHosts.Count > 1 || (imgNodes != null && imgNodes.Count > 1))
-            {
-                isAmbiguous = true;
-                return null;
-            }
-
-            // Single host fallback only if there is literally 1 card on screen
-            if (imgNodes != null && imgNodes.Count == 1)
-            {
-                return GetCenter(GetAttr(imgNodes[0], "bounds"));
-            }
-            return null;
+            var point = matches.Count == 1 ? GetCenter(GetAttr(matches[0], "bounds")) : null;
+            isAmbiguous = point == null &&
+                (labels.Count > 0 || pcViewDoc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_image']").Count > 0);
+            return point;
         }
 
         public static int[] FindAppProfileTapPoint(XmlDocument appViewDoc, string expectedProfileName, out bool isAmbiguous)
@@ -454,39 +458,21 @@ namespace AndroidUsbDisplay.Core
             isAmbiguous = false;
             if (appViewDoc == null) return null;
 
-            // 1. Try explicit label/content-desc match for our exact Virtual Display profile name
-            if (!string.IsNullOrWhiteSpace(expectedProfileName))
+            string expected = (expectedProfileName ?? "").Trim();
+            var matches = new List<XmlNode>();
+            if (expected.Length > 0)
             {
-                var allNodes = appViewDoc.SelectNodes("//node");
-                if (allNodes != null)
+                foreach (XmlNode node in appViewDoc.SelectNodes("//node[@text or @content-desc]"))
                 {
-                    foreach (XmlNode n in allNodes)
-                    {
-                        string t = GetAttr(n, "text").Trim();
-                        string d = GetAttr(n, "content-desc").Trim();
-                        if (string.Equals(t, expectedProfileName, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(d, expectedProfileName, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return GetCenter(GetAttr(n, "bounds"));
-                        }
-                    }
+                    if (string.Equals(GetAttr(node, "text").Trim(), expected, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(GetAttr(node, "content-desc").Trim(), expected, StringComparison.OrdinalIgnoreCase))
+                        matches.Add(node);
                 }
             }
-
-            var imgNodes = appViewDoc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_image']");
-            if (imgNodes != null && imgNodes.Count == 1)
-            {
-                return GetCenter(GetAttr(imgNodes[0], "bounds"));
-            }
-
-            if (imgNodes != null && imgNodes.Count > 1)
-            {
-                // Multiple unlabeled app cards (e.g. Desktop, Steam Big Picture, Virtual Display) -> ambiguous!
-                isAmbiguous = true;
-                return null;
-            }
-
-            return null;
+            var point = matches.Count == 1 ? GetCenter(GetAttr(matches[0], "bounds")) : null;
+            isAmbiguous = point == null &&
+                (matches.Count > 0 || appViewDoc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_image']").Count > 0);
+            return point;
         }
 
         public ActionResult ConnectStream(
@@ -510,11 +496,11 @@ namespace AndroidUsbDisplay.Core
 
             if (string.IsNullOrEmpty(pmRes.StdOut) || pmRes.StdOut.IndexOf("package:", StringComparison.OrdinalIgnoreCase) < 0)
             {
-                string dlDir = Path.Combine(_rootDir, "downloads");
-                string apk = Directory.Exists(dlDir) ? FindFirstFile(dlDir, "artemis-*.apk") : null;
+                string apkVerifyError = "";
+                string apk = FindVerifiedArtemisApk(_rootDir, out apkVerifyError);
                 if (!string.IsNullOrEmpty(apk))
                 {
-                    if (logCallback != null) logCallback("Installing Artemis APK -> " + serial);
+                    if (logCallback != null) logCallback("Installing verified Artemis APK -> " + serial);
                     var inst = RunForDevice(adb, serial, "install -r \"" + apk + "\"", 35000);
                     if (!inst.Success || inst.StdOut.IndexOf("Success", StringComparison.OrdinalIgnoreCase) < 0)
                     {
@@ -526,13 +512,17 @@ namespace AndroidUsbDisplay.Core
                     }
                     skipIpEntry = false;
                 }
+                else if (!string.IsNullOrEmpty(apkVerifyError))
+                {
+                    return new ActionResult { Success = false, Message = apkVerifyError };
+                }
                 else
                 {
                     return new ActionResult { Success = false, Message = "Artemis not installed on " + serial + ". Run Install & Repair first." };
                 }
             }
 
-            // Fast path when static IP matches LastSyncedIp
+            // Fast path when the same device, address, host and profile were verified earlier.
             if (skipIpEntry)
             {
                 if (logCallback != null) logCallback("Fast Connect (" + usbIp + " -> " + expectedHostName + ")...");
@@ -768,15 +758,210 @@ namespace AndroidUsbDisplay.Core
             return new[] { (b[0] + b[2]) / 2, (b[1] + b[3]) / 2 };
         }
 
-        private static string FindFirstFile(string dir, string pattern)
+        private sealed class DependencyPin
         {
+            public string File { get; set; }
+            public string Sha256 { get; set; }
+        }
+
+        private static DependencyPin ReadDependencyPin(string rootDir, string name, out string error)
+        {
+            error = "";
+            string manifestPath = Path.Combine(rootDir, "dependency-hashes.json");
+            if (!File.Exists(manifestPath)) return null;
+
             try
             {
-                var files = Directory.GetFiles(dir, pattern);
-                return files.Length > 0 ? files[0] : null;
+                string raw = File.ReadAllText(manifestPath, Encoding.UTF8);
+                var serializer = new JavaScriptSerializer();
+                var root = serializer.DeserializeObject(raw) as Dictionary<string, object>;
+                if (root == null)
+                {
+                    error = "Invalid dependency-hashes.json format.";
+                    return null;
+                }
+
+                object entryObj;
+                if (!root.TryGetValue(name, out entryObj)) return null;
+
+                var entry = entryObj as Dictionary<string, object>;
+                if (entry == null)
+                {
+                    error = "Invalid dependency pin for " + name + " in dependency-hashes.json.";
+                    return null;
+                }
+
+                object fileObj, shaObj;
+                string file = entry.TryGetValue("File", out fileObj) && fileObj != null ? fileObj.ToString() : "";
+                string sha = entry.TryGetValue("Sha256", out shaObj) && shaObj != null ? shaObj.ToString() : "";
+
+                string pattern = null;
+                if (string.Equals(name, "Apollo", StringComparison.Ordinal))
+                    pattern = @"^Apollo-[a-z0-9_.-]+\.exe$";
+                else if (string.Equals(name, "Artemis", StringComparison.Ordinal))
+                    pattern = @"^artemis-[a-z0-9_.-]+\.apk$";
+                else if (string.Equals(name, "PlatformTools", StringComparison.Ordinal))
+                    pattern = @"^platform-tools-[a-z0-9_.-]+\.zip$";
+
+                if (string.IsNullOrEmpty(pattern) ||
+                    !Regex.IsMatch(file, pattern, RegexOptions.IgnoreCase) ||
+                    !Regex.IsMatch(sha, @"\A[0-9a-fA-F]{64}\z"))
+                {
+                    error = "Invalid dependency pin for " + name + " in dependency-hashes.json.";
+                    return null;
+                }
+
+                return new DependencyPin { File = file, Sha256 = sha.ToLowerInvariant() };
             }
-            catch
+            catch (Exception ex)
             {
+                error = "Failed to read dependency-hashes.json: " + ex.Message;
+                return null;
+            }
+        }
+
+        public static string ComputeStreamSha256(Stream stream)
+        {
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(stream);
+                var sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                }
+                return sb.ToString();
+            }
+        }
+
+        public static string ComputeFileSha256(string filePath)
+        {
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                return ComputeStreamSha256(fs);
+            }
+        }
+
+        public static string FindVerifiedArtemisApk(string rootDir, out string verificationError)
+        {
+            verificationError = "";
+            if (string.IsNullOrWhiteSpace(rootDir)) return null;
+
+            string dlDir = Path.Combine(rootDir, "downloads");
+            string pinError;
+            var pin = ReadDependencyPin(rootDir, "Artemis", out pinError);
+            if (!string.IsNullOrEmpty(pinError))
+            {
+                verificationError = pinError;
+                return null;
+            }
+
+            if (pin == null)
+            {
+                try
+                {
+                    if (Directory.Exists(dlDir) && Directory.GetFiles(dlDir, "artemis-*.apk").Length > 0)
+                    {
+                        verificationError = "Cached Artemis APK cannot be installed without a matching pin in dependency-hashes.json. Configure dependency-hashes.json or install Artemis manually.";
+                    }
+                }
+                catch { }
+                return null;
+            }
+
+            string apkPath = Path.Combine(dlDir, pin.File);
+            if (!File.Exists(apkPath))
+            {
+                verificationError = "Pinned Artemis APK not found in downloads\\: " + pin.File;
+                return null;
+            }
+
+            try
+            {
+                string actual = ComputeFileSha256(apkPath);
+                if (!string.Equals(actual, pin.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    verificationError = "SHA-256 mismatch for " + pin.File + ". Replace the cached file with a trusted copy.";
+                    return null;
+                }
+                return apkPath;
+            }
+            catch (Exception ex)
+            {
+                verificationError = "Could not verify Artemis APK " + pin.File + ": " + ex.Message;
+                return null;
+            }
+        }
+
+        public static string FindVerifiedManagedAdb(string rootDir, out string verificationError)
+        {
+            verificationError = "";
+            if (string.IsNullOrWhiteSpace(rootDir)) return null;
+
+            string pinError;
+            var pin = ReadDependencyPin(rootDir, "PlatformTools", out pinError);
+            if (!string.IsNullOrEmpty(pinError))
+            {
+                verificationError = pinError;
+                return null;
+            }
+            if (pin == null) return null;
+
+            string dlDir = Path.Combine(rootDir, "downloads");
+            string zipPath = Path.Combine(dlDir, pin.File);
+            if (!File.Exists(zipPath)) return null;
+
+            try
+            {
+                string actualZip = ComputeFileSha256(zipPath);
+                if (!string.Equals(actualZip, pin.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    verificationError = "SHA-256 mismatch for " + pin.File + ". Replace the cached file with a trusted copy.";
+                    return null;
+                }
+
+                string adbDir = Path.Combine(dlDir, "platform-tools");
+                string[] requiredFiles = { "AdbWinApi.dll", "AdbWinUsbApi.dll", "adb.exe" };
+                using (var zip = ZipFile.OpenRead(zipPath))
+                {
+                    foreach (string file in requiredFiles)
+                    {
+                        string expectedEntryName = "platform-tools/" + file;
+                        var entries = zip.Entries.Where(candidate => string.Equals(
+                            candidate.FullName.Replace('\\', '/'), expectedEntryName, StringComparison.OrdinalIgnoreCase)).ToList();
+                        if (entries.Count != 1)
+                        {
+                            verificationError = "Expected one " + file + " in the verified Platform-Tools archive.";
+                            return null;
+                        }
+                        var entry = entries[0];
+
+                        string extractedPath = Path.Combine(adbDir, file);
+                        if (!File.Exists(extractedPath))
+                        {
+                            verificationError = "Missing or modified Platform-Tools file: " + extractedPath;
+                            return null;
+                        }
+
+                        string expected;
+                        using (var entryStream = entry.Open())
+                        {
+                            expected = ComputeStreamSha256(entryStream);
+                        }
+
+                        string actual = ComputeFileSha256(extractedPath);
+                        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                        {
+                            verificationError = "Missing or modified Platform-Tools file: " + extractedPath;
+                            return null;
+                        }
+                    }
+                }
+                return Path.Combine(adbDir, "adb.exe");
+            }
+            catch (Exception ex)
+            {
+                verificationError = "Could not verify Platform-Tools archive " + pin.File + ": " + ex.Message;
                 return null;
             }
         }

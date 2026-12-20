@@ -39,6 +39,9 @@ $refs = @(
     "System.Drawing.dll",
     "System.Windows.Forms.dll",
     "System.ServiceProcess.dll",
+    "System.IO.Compression.dll",
+    "System.IO.Compression.FileSystem.dll",
+    "System.Web.Extensions.dll",
     "System.Xaml.dll",
     (Join-Path $wpfDir "PresentationCore.dll"),
     (Join-Path $wpfDir "PresentationFramework.dll"),
@@ -89,7 +92,7 @@ if ($Package) {
         Copy-Item $srcFile -Destination $stageDir -Force
     }
 
-    $scriptFiles = @("install.ps1", "connect.ps1")
+    $scriptFiles = @("install.ps1", "connect.ps1", "dependencies.ps1")
     foreach ($sf in $scriptFiles) {
         $srcFile = Join-Path $rootDir "scripts\$sf"
         if (-not (Test-Path $srcFile)) { throw "Required script file missing: scripts\$sf" }

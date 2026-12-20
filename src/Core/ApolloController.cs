@@ -33,6 +33,11 @@ namespace AndroidUsbDisplay.Core
             return Path.Combine(_rootDir, "scripts", "connect.ps1");
         }
 
+        public string GetDependenciesScriptPath()
+        {
+            return Path.Combine(_rootDir, "scripts", "dependencies.ps1");
+        }
+
         public string GetExpectedHostName()
         {
             try
@@ -77,17 +82,34 @@ namespace AndroidUsbDisplay.Core
                 string logPath = Path.Combine(ApolloConfigDir, "sunshine.log");
                 if (!File.Exists(logPath)) return false;
 
-                // Read with FileShare.ReadWrite since ApolloService keeps sunshine.log open
+                // Read backwards in expanding tail windows (32 KB -> 256 KB -> 2 MB) so long active sessions don't lose CLIENT CONNECTED.
                 using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                using (var sr = new StreamReader(fs))
                 {
-                    if (fs.Length > 32768) fs.Seek(-32768, SeekOrigin.End);
-                    string tail = sr.ReadToEnd();
-                    int lastConnect = tail.LastIndexOf("CLIENT CONNECTED", StringComparison.OrdinalIgnoreCase);
-                    int lastDisconnect = tail.LastIndexOf("CLIENT DISCONNECTED", StringComparison.OrdinalIgnoreCase);
-                    int lastVdaRemoved = tail.LastIndexOf("Virtual Display removed successfully", StringComparison.OrdinalIgnoreCase);
-                    int lastStop = Math.Max(lastDisconnect, lastVdaRemoved);
-                    return lastConnect > lastStop && lastConnect >= 0;
+                    long[] windows = { 32768, 262144, 2097152 };
+                    foreach (long win in windows)
+                    {
+                        long readLen = Math.Min(fs.Length, win);
+                        fs.Seek(-readLen, SeekOrigin.End);
+                        byte[] buf = new byte[readLen];
+                        int offset = 0;
+                        while (offset < readLen)
+                        {
+                            int n = fs.Read(buf, offset, (int)(readLen - offset));
+                            if (n <= 0) break;
+                            offset += n;
+                        }
+                        string tail = System.Text.Encoding.UTF8.GetString(buf, 0, offset);
+                        int lastConnect = tail.LastIndexOf("CLIENT CONNECTED", StringComparison.OrdinalIgnoreCase);
+                        int lastDisconnect = tail.LastIndexOf("CLIENT DISCONNECTED", StringComparison.OrdinalIgnoreCase);
+                        int lastVdaRemoved = tail.LastIndexOf("Virtual Display removed successfully", StringComparison.OrdinalIgnoreCase);
+                        int lastStop = Math.Max(lastDisconnect, lastVdaRemoved);
+                        if (lastConnect >= 0 || lastStop >= 0)
+                        {
+                            return lastConnect > lastStop && lastConnect >= 0;
+                        }
+                        if (readLen >= fs.Length) break;
+                    }
+                    return false;
                 }
             }
             catch
@@ -175,14 +197,9 @@ namespace AndroidUsbDisplay.Core
             return RunElevatedInstallScript(args, false);
         }
 
-        public ActionResult RunRevertAllElevated(string targetAdapterName)
+        public ActionResult RunRevertAllElevated()
         {
-            string args = "-RevertAll -NoPause";
-            if (!string.IsNullOrWhiteSpace(targetAdapterName))
-            {
-                args += " -AdapterName \"" + targetAdapterName.Replace("\"", "") + "\"";
-            }
-            return RunElevatedInstallScript(args, true);
+            return RunElevatedInstallScript("-RevertAll -NoPause", true);
         }
 
         private ActionResult RunElevatedInstallScript(string extraArgs, bool isRevert)
@@ -202,13 +219,14 @@ namespace AndroidUsbDisplay.Core
                 "AndroidUsbDisplay",
                 "user-backup.json");
 
+            string runId = Guid.NewGuid().ToString("N");
             DateTime startUtc = DateTime.UtcNow;
             try
             {
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
-                    Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\" -UserBackupPath \"" + userBackupPath + "\" " + extraArgs,
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\" -SkipUserPrefs -RunId \"" + runId + "\" " + extraArgs,
                     Verb = "runas",
                     UseShellExecute = true
                 };
@@ -221,16 +239,23 @@ namespace AndroidUsbDisplay.Core
                     }
                     proc.WaitForExit();
 
-                    // Apply/revert HKCU in the real logged-in user hive ONLY after UAC was approved and script completed!
-                    if (proc.ExitCode == 0)
+                    bool reportSucceeded;
+                    string summary = ReadLastReport(LastReportPath, startUtc, proc.ExitCode, isRevert, runId, out reportSucceeded);
+                    string hkcuError = "";
+
+                    // Apply/revert HKCU in the real logged-in user hive ONLY after UAC was approved and correlated report confirms full success!
+                    if (proc.ExitCode == 0 && reportSucceeded)
                     {
-                        ApplyOrRestoreCurrentUserPrefs(userBackupPath, isRevert);
+                        hkcuError = ApplyOrRestoreCurrentUserPrefs(userBackupPath, isRevert);
+                        if (!string.IsNullOrEmpty(hkcuError))
+                        {
+                            summary += " | " + hkcuError;
+                        }
                     }
 
-                    string summary = ReadLastReportSummary(startUtc, proc.ExitCode, isRevert);
                     return new ActionResult
                     {
-                        Success = (proc.ExitCode == 0),
+                        Success = (proc.ExitCode == 0 && reportSucceeded && string.IsNullOrEmpty(hkcuError)),
                         Message = summary
                     };
                 }
@@ -255,130 +280,89 @@ namespace AndroidUsbDisplay.Core
             }
         }
 
-        private void ApplyOrRestoreCurrentUserPrefs(string userBackupPath, bool isRevert)
+        private string ApplyOrRestoreCurrentUserPrefs(string userBackupPath, bool isRevert)
         {
+            string mode = isRevert ? "-RestoreTaskbar" : "-ApplyUserPrefs";
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + GetInstallScriptPath() +
+                            "\" " + mode + " -UserBackupPath \"" + userBackupPath + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true
+            };
             try
             {
-                if (isRevert)
+                using (var process = Process.Start(psi))
                 {
-                    AppSettings.SetStartWithWindows(false, "");
-                    // Restore exact saved HKCU taskbar & screensaver values from user-backup.json
-                    string scriptPath = GetInstallScriptPath();
-                    if (File.Exists(scriptPath))
+                    if (process == null) return "Could not start the user preferences script.";
+                    var stderr = process.StandardError.ReadToEndAsync();
+                    if (!process.WaitForExit(15000))
                     {
-                        var psi = new ProcessStartInfo
-                        {
-                            FileName = "powershell.exe",
-                            Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\" -RestoreTaskbar -UserBackupPath \"" + userBackupPath + "\"",
-                            UseShellExecute = false,
-                            CreateNoWindow = true
-                        };
-                        using (var p = Process.Start(psi))
-                        {
-                            if (p != null) p.WaitForExit(5000);
-                        }
+                        try { process.Kill(); } catch (InvalidOperationException) { }
+                        return "User preferences timed out.";
+                    }
+                    if (process.ExitCode != 0)
+                    {
+                        string detail = stderr.Wait(1000) ? stderr.Result.Trim() : "";
+                        return "User preferences failed (exit " + process.ExitCode + "). " + detail;
                     }
                 }
-                else
-                {
-                    // Capture original HKCU taskbar & screensaver values before applying AMOLED protection
-                    CaptureUserBackupIfMissing(userBackupPath);
-                    using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"))
-                    {
-                        if (key != null) key.SetValue("MMTaskbarEnabled", 0, RegistryValueKind.DWord);
-                    }
-                    using (var desk = Registry.CurrentUser.CreateSubKey(@"Control Panel\Desktop"))
-                    {
-                        if (desk != null)
-                        {
-                            desk.SetValue("SCRNSAVE.EXE", @"C:\Windows\System32\scrnsave.scr", RegistryValueKind.String);
-                            desk.SetValue("ScreenSaveActive", "1", RegistryValueKind.String);
-                            desk.SetValue("ScreenSaveTimeOut", "600", RegistryValueKind.String);
-                        }
-                    }
-                }
+                return "";
             }
-            catch { }
+            catch (Exception ex)
+            {
+                return "User preferences failed: " + ex.Message;
+            }
         }
 
-        private static void CaptureUserBackupIfMissing(string userBackupPath)
+        private sealed class RunReport
         {
-            if (File.Exists(userBackupPath)) return;
-            string dir = Path.GetDirectoryName(userBackupPath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-
-            object mmVal = ReadRegValue(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "MMTaskbarEnabled");
-            object scrExe = ReadRegValue(@"Control Panel\Desktop", "SCRNSAVE.EXE");
-            object scrAct = ReadRegValue(@"Control Panel\Desktop", "ScreenSaveActive");
-            object scrOut = ReadRegValue(@"Control Panel\Desktop", "ScreenSaveTimeOut");
-            object runVal = ReadRegValue(@"Software\Microsoft\Windows\CurrentVersion\Run", "AndroidUsbDisplay");
-
-            string json = "{\n" +
-                "  \"CapturedAt\": \"" + DateTime.UtcNow.ToString("o") + "\",\n" +
-                "  \"MMTaskbarEnabled\": " + FormatRegJson(mmVal, true) + ",\n" +
-                "  \"ScrnsaveExe\": " + FormatRegJson(scrExe, false) + ",\n" +
-                "  \"ScreenSaveActive\": " + FormatRegJson(scrAct, false) + ",\n" +
-                "  \"ScreenSaveTimeOut\": " + FormatRegJson(scrOut, false) + ",\n" +
-                "  \"RunEntry\": " + FormatRegJson(runVal, false) + "\n" +
-                "}";
-            File.WriteAllText(userBackupPath, json, new System.Text.UTF8Encoding(false));
+            public string RunId { get; set; }
+            public string Mode { get; set; }
+            public string Status { get; set; }
+            public string SelectedAdapter { get; set; }
+            public RunStep[] FailedSteps { get; set; }
         }
 
-        private static object ReadRegValue(string subKey, string name)
+        private sealed class RunStep
         {
+            public string Step { get; set; }
+            public string Detail { get; set; }
+        }
+
+        public static string ReadLastReport(string reportPath, DateTime startUtc, int exitCode, bool isRevert, string expectedRunId, out bool reportSucceeded)
+        {
+            string expectedMode = isRevert ? "Revert" : "Install";
+            string operation = isRevert ? "Revert" : "Install/Repair";
+            reportSucceeded = false;
             try
             {
-                using (var k = Registry.CurrentUser.OpenSubKey(subKey, false))
+                if (!File.Exists(reportPath) || File.GetLastWriteTimeUtc(reportPath) < startUtc.AddSeconds(-2))
+                    return string.Format("{0} -> no current report (exit code: {1}).", operation, exitCode);
+
+                var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+                var report = serializer.Deserialize<RunReport>(File.ReadAllText(reportPath));
+                if (report == null || string.IsNullOrEmpty(expectedRunId) ||
+                    !string.Equals(report.RunId, expectedRunId, StringComparison.Ordinal) ||
+                    !string.Equals(report.Mode, expectedMode, StringComparison.Ordinal) ||
+                    report.FailedSteps == null)
+                    return string.Format("{0} -> incomplete or unrelated report (exit code: {1}).", operation, exitCode);
+
+                reportSucceeded = exitCode == 0 && report.Status == "Succeeded" && report.FailedSteps.Length == 0;
+                string summary = operation + " -> " + (exitCode != 0 && report.Status == "Succeeded" ? "Failed" : report.Status);
+                if (!string.IsNullOrEmpty(report.SelectedAdapter)) summary += " | Adapter: " + report.SelectedAdapter;
+                foreach (var step in report.FailedSteps)
                 {
-                    return k != null ? k.GetValue(name) : null;
+                    if (step != null) summary += " | " + step.Step + ": " + step.Detail;
                 }
+                return summary;
             }
-            catch { return null; }
-        }
-
-        private static string FormatRegJson(object val, bool isNumber)
-        {
-            if (val == null) return "{ \"Existed\": false, \"Value\": null }";
-            if (isNumber) return "{ \"Existed\": true, \"Value\": " + Convert.ToInt32(val) + " }";
-            string escaped = val.ToString().Replace("\\", "\\\\").Replace("\"", "\\\"");
-            return "{ \"Existed\": true, \"Value\": \"" + escaped + "\" }";
-        }
-
-        private static string ReadLastReportSummary(DateTime startUtc, int exitCode, bool isRevert)
-        {
-            try
+            catch (Exception ex)
             {
-                if (File.Exists(LastReportPath) && File.GetLastWriteTimeUtc(LastReportPath) >= startUtc.AddSeconds(-2))
-                {
-                    string raw = File.ReadAllText(LastReportPath);
-                    var mStatus = Regex.Match(raw, @"""Status""\s*:\s*""([^""]+)""");
-                    var mAdapter = Regex.Match(raw, @"""SelectedAdapter""\s*:\s*""([^""]*)""");
-                    var failedMatches = Regex.Matches(raw, @"""FailedSteps""\s*:\s*\[(.*?)\]", RegexOptions.Singleline);
-                    string status = mStatus.Success ? mStatus.Groups[1].Value : (exitCode == 0 ? "Succeeded" : "Failed");
-                    string adapter = mAdapter.Success && !string.IsNullOrEmpty(mAdapter.Groups[1].Value) ? (" | Adapter: " + mAdapter.Groups[1].Value) : "";
-
-                    var failedNames = new List<string>();
-                    if (failedMatches.Count > 0)
-                    {
-                        foreach (Match sm in Regex.Matches(failedMatches[0].Groups[1].Value, @"""Step""\s*:\s*""([^""]+)"""))
-                        {
-                            failedNames.Add(sm.Groups[1].Value);
-                        }
-                    }
-
-                    string op = isRevert ? "Revert" : "Install/Repair";
-                    if (failedNames.Count > 0)
-                    {
-                        return string.Format("{0} -> {1}{2} | Failed: {3}", op, status, adapter, string.Join(", ", failedNames));
-                    }
-                    return string.Format("{0} -> {1}{2}", op, status, adapter);
-                }
+                return string.Format("{0} -> report read error (exit code: {1}): {2}", operation, exitCode, ex.Message);
             }
-            catch { }
-
-            if (exitCode == 0)
-                return isRevert ? "Revert completed." : "Install/Repair completed.";
-            return "Interrupted or failed before report was written (exit code: " + exitCode + ").";
         }
 
         public static void OpenWindowsDisplaySettings()

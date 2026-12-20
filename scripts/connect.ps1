@@ -12,7 +12,7 @@
       4) Matches Apollo's configured host name (sunshine_name / COMPUTERNAME) and virtual
          display profile (apps.json virtual-display=true). If UI matching is ambiguous,
          stops and tells the user exactly which host/profile to select in Artemis.
-      5) Saves LastSyncedIp only after verifying an active Apollo virtual display session.
+      5) Saves the device, IP, host and profile after verifying an active Apollo virtual display session.
       6) In -Watch mode, uses controlled retry backoff (15s, 30s; max 3 attempts) after
          failed attempts until the USB link resets.
 #>
@@ -22,6 +22,7 @@ param(
     [switch]$StatusOnly,
     [switch]$AutoAdb,
     [string]$Serial = "",
+    [string]$AdapterName = "",
     [switch]$NonInteractive,
     [switch]$NoPause
 )
@@ -30,6 +31,7 @@ $ErrorActionPreference = "Continue"
 $scriptDir = Split-Path -Parent $PSCommandPath
 $rootDir   = Split-Path -Parent $scriptDir
 $dlDir     = Join-Path $rootDir "downloads"
+. (Join-Path $scriptDir "dependencies.ps1")
 
 $settingsDir  = Join-Path $env:LOCALAPPDATA "AndroidUsbDisplay"
 $settingsPath = Join-Path $settingsDir "settings.ini"
@@ -38,7 +40,7 @@ function Read-AppSettings {
     $cfg = @{
         AutoAdbEnabled       = $false
         SelectedDeviceSerial = ""
-        LastSyncedIp         = ""
+        LastSyncedTarget     = ""
     }
     if (Test-Path $settingsPath) {
         foreach ($line in Get-Content $settingsPath -ErrorAction SilentlyContinue) {
@@ -51,7 +53,7 @@ function Read-AppSettings {
             switch ($k) {
                 "AutoAdbEnabled"       { $cfg.AutoAdbEnabled = ($v -eq "true" -or $v -eq "True" -or $v -eq "1") }
                 "SelectedDeviceSerial" { $cfg.SelectedDeviceSerial = $v }
-                "LastSyncedIp"         { $cfg.LastSyncedIp = $v }
+                "LastSyncedTarget"     { $cfg.LastSyncedTarget = $v }
             }
         }
     }
@@ -89,20 +91,18 @@ function Save-SettingKey {
 }
 
 function Find-Adb {
-    $cmd = Get-Command adb -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
+    $managedAdb = Join-Path $dlDir "platform-tools\adb.exe"
+    $cmd = Get-Command adb.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and [IO.Path]::GetFullPath($cmd.Source) -ne [IO.Path]::GetFullPath($managedAdb)) { return $cmd.Source }
     $candidates = @(
         "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe",
         "C:\platform-tools\adb.exe",
-        "$env:USERPROFILE\.android\platform-tools\adb.exe",
-        (Join-Path $dlDir "platform-tools\adb.exe"),
-        (Join-Path $rootDir "platform-tools\adb.exe"),
-        (Join-Path $scriptDir "platform-tools\adb.exe")
+        "$env:USERPROFILE\.android\platform-tools\adb.exe"
     )
     foreach ($c in $candidates) {
         if (Test-Path $c) { return $c }
     }
-    return $null
+    return (Get-VerifiedPlatformTools)
 }
 
 function Invoke-AdbRaw {
@@ -224,13 +224,14 @@ function Resolve-TargetAdbDevice {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($PinnedSerial)) {
-        $match = $Devices | Where-Object { $_.Serial -ieq $PinnedSerial } | Select-Object -First 1
+        $match = $Devices | Where-Object { $_.Serial -ceq $PinnedSerial } | Select-Object -First 1
         if ($match) {
             if ($match.State -ieq "device") {
                 return [PSCustomObject]@{ Device = $match; SelectionRequired = $false; Reason = "" }
             }
             return [PSCustomObject]@{ Device = $null; SelectionRequired = $false; Reason = "Pinned device $($match.Serial) is $($match.State)." }
         }
+        return [PSCustomObject]@{ Device = $null; SelectionRequired = $false; Reason = "Pinned device '$PinnedSerial' was not found." }
     }
 
     $ready = @($Devices | Where-Object { $_.State -ieq "device" })
@@ -292,7 +293,7 @@ function Get-ApolloHostInfo {
                 $vd = $json.apps | Where-Object { $_.'virtual-display' -eq $true } | Select-Object -First 1
                 if ($vd -and $vd.name) { $profileName = [string]$vd.name }
             }
-        } catch {}
+        } catch { Write-Verbose "Could not read Artemis profile configuration: $($_.Exception.Message)" }
     }
     return [PSCustomObject]@{
         HostName    = $hostName
@@ -336,7 +337,7 @@ public static class AudDisplayCheck {
 }
 "@ -ErrorAction SilentlyContinue
         $hasVirtualDisplay = [AudDisplayCheck]::HasApolloVirtualDisplay()
-    } catch {}
+    } catch { Write-Verbose "Could not inspect the virtual display: $($_.Exception.Message)" }
 
     $logActive = $false
     $logPath = "C:\Program Files\Apollo\config\sunshine.log"
@@ -353,18 +354,25 @@ public static class AudDisplayCheck {
             $idxTerm = $tail.LastIndexOf("Terminating", [System.StringComparison]::OrdinalIgnoreCase)
             $lastEnd = [Math]::Max($idxDisc, $idxTerm)
             if ($idxConn -ge 0 -and $idxConn -gt $lastEnd) { $logActive = $true }
-        } catch {}
+        } catch { Write-Verbose "Could not read the Apollo log: $($_.Exception.Message)" }
     }
 
     return ($hasVirtualDisplay -and $logActive)
 }
 
 function Get-AndroidUsbAdapter {
-    return Get-NetAdapter | Where-Object {
+    $candidates = @(Get-NetAdapter -ErrorAction Stop | Where-Object {
         $_.Status -eq "Up" -and
         $_.InterfaceDescription -match "NDIS|NCM|RNDIS|USB.*Ethernet|Android|SAMSUNG|Xiaomi|HUAWEI|OnePlus|Google.*USB|Mobile.*Network" -and
-        $_.InterfaceDescription -notmatch "Realtek|Intel|ExpressVPN|TAP|TUN|Hyper-V|VMware|VirtualBox|Bluetooth"
-    } | Select-Object -First 1
+        $_.InterfaceDescription -notmatch "Realtek|Intel|ExpressVPN|TAP|TUN|WireGuard|Hyper-V|VMware|VirtualBox|Bluetooth|Loopback|ASIX|DisplayLink|Apple Mobile|Thunderbolt|Dock|AX88|RTL815|Surface Ethernet"
+    })
+    if ($AdapterName) {
+        return $candidates | Where-Object Name -eq $AdapterName
+    }
+    if ($candidates.Count -gt 1) {
+        throw "Multiple active USB tethering adapters found. Specify -AdapterName."
+    }
+    return $candidates
 }
 
 function Get-ValidUsbIp($adapter) {
@@ -391,7 +399,10 @@ function Get-UiXml($adb, $deviceSerial, $remoteName) {
     if (-not $d1.Success) { return $null }
     $d2 = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $deviceSerial -DeviceArgs "shell cat /sdcard/$remoteName" -TimeoutMs 8000
     if (-not $d2.Success -or [string]::IsNullOrWhiteSpace($d2.StdOut)) { return $null }
-    try { return [xml]$d2.StdOut } catch { return $null }
+    try { return [xml]$d2.StdOut } catch {
+        Write-Verbose "Could not parse the Artemis UI hierarchy: $($_.Exception.Message)"
+        return $null
+    }
 }
 
 function Find-HostCardPoint {
@@ -399,35 +410,15 @@ function Find-HostCardPoint {
     $result = [PSCustomObject]@{ Point = $null; IsAmbiguous = $false; AvailableHosts = @() }
     if (-not $Doc) { return $result }
 
-    $textNodes = @($Doc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_text']"))
-    $imgNodes  = @($Doc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_image']"))
-
-    foreach ($tn in $textNodes) {
-        if ($tn.text) { $result.AvailableHosts += $tn.text.Trim() }
+    $labels = @($Doc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_text']"))
+    $result.AvailableHosts = @($labels | ForEach-Object { $_.GetAttribute("text").Trim() } | Where-Object { $_ })
+    $target = $ExpectedHostName.Trim()
+    $matched = @($labels | Where-Object { $target -and $_.GetAttribute("text").Trim() -ieq $target })
+    if ($matched.Count -eq 1) {
+        $result.Point = Get-CenterFromBounds ($matched[0].GetAttribute("bounds"))
     }
-
-    if (-not [string]::IsNullOrWhiteSpace($ExpectedHostName)) {
-        foreach ($tn in $textNodes) {
-            if ($tn.text -and $tn.text.Trim() -ieq $ExpectedHostName.Trim()) {
-                $result.Point = Get-CenterFromBounds $tn.bounds
-                return $result
-            }
-        }
-        foreach ($tn in $textNodes) {
-            if ($tn.text -and $tn.text.IndexOf($ExpectedHostName.Trim(), [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                $result.Point = Get-CenterFromBounds $tn.bounds
-                return $result
-            }
-        }
-    }
-
-    if ($imgNodes.Count -eq 1 -and $textNodes.Count -le 1) {
-        $result.Point = Get-CenterFromBounds $imgNodes[0].bounds
-        return $result
-    }
-    if ($imgNodes.Count -gt 1 -or $textNodes.Count -gt 1) {
-        $result.IsAmbiguous = $true
-    }
+    $result.IsAmbiguous = -not $result.Point -and
+        ($labels.Count -gt 0 -or $Doc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_image']").Count -gt 0)
     return $result
 }
 
@@ -436,33 +427,21 @@ function Find-AppProfilePoint {
     $result = [PSCustomObject]@{ Point = $null; IsAmbiguous = $false }
     if (-not $Doc) { return $result }
 
-    if (-not [string]::IsNullOrWhiteSpace($ExpectedProfileName)) {
-        $allNodes = @($Doc.SelectNodes("//node[@text or @content-desc]"))
-        foreach ($n in $allNodes) {
-            if (($n.text -and $n.text.Trim() -ieq $ExpectedProfileName.Trim()) -or
-                ($n.'content-desc' -and $n.'content-desc'.Trim() -ieq $ExpectedProfileName.Trim())) {
-                $result.Point = Get-CenterFromBounds $n.bounds
-                return $result
-            }
-        }
-        foreach ($n in $allNodes) {
-            if (($n.text -and $n.text.IndexOf($ExpectedProfileName.Trim(), [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
-                ($n.'content-desc' -and $n.'content-desc'.IndexOf($ExpectedProfileName.Trim(), [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) {
-                $result.Point = Get-CenterFromBounds $n.bounds
-                return $result
-            }
-        }
+    $target = $ExpectedProfileName.Trim()
+    $matched = @($Doc.SelectNodes("//node[@text or @content-desc]") | Where-Object {
+        $target -and ($_.GetAttribute("text").Trim() -ieq $target -or $_.GetAttribute("content-desc").Trim() -ieq $target)
+    })
+    if ($matched.Count -eq 1) {
+        $result.Point = Get-CenterFromBounds ($matched[0].GetAttribute("bounds"))
     }
-
-    $imgNodes = @($Doc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_image']"))
-    if ($imgNodes.Count -eq 1) {
-        $result.Point = Get-CenterFromBounds $imgNodes[0].bounds
-        return $result
-    }
-    if ($imgNodes.Count -gt 1) {
-        $result.IsAmbiguous = $true
-    }
+    $result.IsAmbiguous = -not $result.Point -and
+        ($matched.Count -gt 0 -or $Doc.SelectNodes("//node[@resource-id='com.limelight.noir:id/grid_image']").Count -gt 0)
     return $result
+}
+
+function Invoke-AdbUiStep($adb, $serial, $command) {
+    $result = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $serial -DeviceArgs $command -TimeoutMs 5000
+    if (-not $result.Success) { throw "ADB UI command failed: $($result.ErrorSummary)" }
 }
 
 function Try-HealUsbTethering($adb, $deviceSerial) {
@@ -493,12 +472,12 @@ function Try-HealUsbTethering($adb, $deviceSerial) {
             if ($best) {
                 $sc = Get-CenterFromBounds $best.bounds
                 if ($best.checked -eq "true") {
-                    Invoke-AdbDevice -AdbPath $adb -DeviceSerial $deviceSerial -DeviceArgs "shell input tap $($sc[0]) $($sc[1])" -TimeoutMs 5000 | Out-Null
+                    Invoke-AdbUiStep $adb $deviceSerial "shell input tap $($sc[0]) $($sc[1])"
                     Start-Sleep -Seconds 3
-                    Invoke-AdbDevice -AdbPath $adb -DeviceSerial $deviceSerial -DeviceArgs "shell input tap $($sc[0]) $($sc[1])" -TimeoutMs 5000 | Out-Null
+                    Invoke-AdbUiStep $adb $deviceSerial "shell input tap $($sc[0]) $($sc[1])"
                     Start-Sleep -Seconds 4
                 } else {
-                    Invoke-AdbDevice -AdbPath $adb -DeviceSerial $deviceSerial -DeviceArgs "shell input tap $($sc[0]) $($sc[1])" -TimeoutMs 5000 | Out-Null
+                    Invoke-AdbUiStep $adb $deviceSerial "shell input tap $($sc[0]) $($sc[1])"
                     Start-Sleep -Seconds 4
                 }
                 return $true
@@ -513,7 +492,7 @@ function Connect-Once {
     $allowAdb = $AutoAdb.IsPresent -or $cfg.AutoAdbEnabled
     $pinnedSerial = if (-not [string]::IsNullOrWhiteSpace($Serial)) { $Serial } else { $cfg.SelectedDeviceSerial }
     $apollo = Get-ApolloHostInfo
-    $adb = Find-Adb
+    $adb = $null
 
     Write-Host "============================================================" -ForegroundColor Cyan
     Write-Host "  Android USB Display - Universal Connector" -ForegroundColor White
@@ -529,6 +508,16 @@ function Connect-Once {
 
     # 1. Resolve ADB device only if ADB is enabled
     $targetSerial = $null
+    if ($allowAdb) {
+        try { $adb = Find-Adb } catch {
+            Write-Host "[WARN] $($_.Exception.Message)" -ForegroundColor Yellow
+            return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $null; Reason = $_.Exception.Message }
+        }
+        if (-not $adb -and -not $StatusOnly) {
+            Write-Warning "ADB is unavailable. Install Platform-Tools or configure a trusted PlatformTools pin."
+            return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $null; Reason = "ADB unavailable" }
+        }
+    }
     if ($allowAdb -and $adb) {
         $devExec = Invoke-AdbRaw -AdbPath $adb -Arguments "devices -l" -TimeoutMs 8000
         if (-not $devExec.Success) {
@@ -541,6 +530,10 @@ function Connect-Once {
             Write-Host "[WARN] $($resolved.Reason)" -ForegroundColor Yellow
             return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $null; Reason = $resolved.Reason; NeedsSelection = $true }
         }
+        if ($pinnedSerial -and -not $resolved.Device) {
+            Write-Host "[WARN] $($resolved.Reason)" -ForegroundColor Yellow
+            return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $null; Reason = $resolved.Reason }
+        }
         if ($resolved.Device) {
             $targetSerial = $resolved.Device.Serial
             $brand = (Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell getprop ro.product.manufacturer" -TimeoutMs 5000).StdOut.Trim()
@@ -551,14 +544,20 @@ function Connect-Once {
             Write-Host "[DEVICE] $brand $model [$targetSerial] | Android $ver (API $sdk) | $size" -ForegroundColor Cyan
 
             if (-not $StatusOnly) {
-                $hasArtemis = (Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell pm path com.limelight.noir" -TimeoutMs 5000).StdOut
-                $apkFile = Get-ChildItem -Path $dlDir -Filter "artemis-*.apk" -ErrorAction SilentlyContinue | Select-Object -First 1
-                if ([string]::IsNullOrWhiteSpace($hasArtemis) -and $apkFile) {
-                    Write-Host "[INSTALL] Installing Artemis ($($apkFile.Name)) onto $targetSerial..." -ForegroundColor Yellow
-                    $inst = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "install -r `"$($apkFile.FullName)`"" -TimeoutMs 45000
+                $package = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell pm list packages com.limelight.noir" -TimeoutMs 5000
+                $apkFile = $null
+                if ($package.Success -and $package.StdOut -notmatch '(?m)^package:com\.limelight\.noir\s*$') {
+                    try { $apkFile = Get-VerifiedDependencyFile "Artemis" } catch {
+                        Write-Host "[WARN] $($_.Exception.Message)" -ForegroundColor Yellow
+                        return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $null; Reason = $_.Exception.Message }
+                    }
+                }
+                if ($apkFile) {
+                    Write-Host "[INSTALL] Installing Artemis ($(Split-Path -Leaf $apkFile)) onto $targetSerial..." -ForegroundColor Yellow
+                    $inst = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "install -r `"$apkFile`"" -TimeoutMs 45000
                     if (-not $inst.Success -or $inst.StdOut -notmatch "Success") {
                         Write-Host "[WARN] Automatic ADB install failed: $($inst.ErrorSummary)" -ForegroundColor Yellow
-                        Write-Host "       Copy and install manually: $($apkFile.FullName)" -ForegroundColor Yellow
+                        Write-Host "       Copy and install manually: $apkFile" -ForegroundColor Yellow
                     } else {
                         Write-Host "[OK] Artemis installed automatically." -ForegroundColor Green
                     }
@@ -573,7 +572,7 @@ function Connect-Once {
     $usbAdapter = Get-AndroidUsbAdapter
     $usbIp = Get-ValidUsbIp $usbAdapter
 
-    if (-not $usbIp -and $targetSerial -and -not $StatusOnly) {
+    if (-not $usbIp -and $targetSerial -and -not $StatusOnly -and (-not $AdapterName -or $usbAdapter)) {
         Try-HealUsbTethering $adb $targetSerial | Out-Null
         $usbAdapter = Get-AndroidUsbAdapter
         $usbIp = Get-ValidUsbIp $usbAdapter
@@ -617,11 +616,19 @@ function Connect-Once {
         Write-Host "  2) Tap host                              : $($apollo.HostName)" -ForegroundColor Green
         Write-Host "  3) Tap virtual display profile           : $($apollo.ProfileName)" -ForegroundColor Green
         Write-Host ""
-        return [PSCustomObject]@{ Success = $true; Verified = (Test-ApolloVirtualDisplaySession); Ip = $usbIp; Reason = "ManualMode" }
+        return [PSCustomObject]@{
+            Success = -not $allowAdb
+            Verified = (Test-ApolloVirtualDisplaySession)
+            Ip = $usbIp
+            Reason = "ManualMode"
+            NeedsSelection = $allowAdb
+        }
     }
 
     # 4. Sync IP via AddComputerManually (only when IP changed or not yet verified)
-    $skipIpSync = ($cfg.LastSyncedIp -eq $usbIp)
+    $syncTarget = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
+        (@($targetSerial, $usbIp, $apollo.HostName, $apollo.ProfileName) -join [char]0)))
+    $skipIpSync = ($cfg.LastSyncedTarget -ceq $syncTarget)
     if (-not $skipIpSync) {
         Write-Host "[1/3] Syncing wired USB IP ($usbIp) to Artemis ($targetSerial)..." -ForegroundColor Cyan
         $rStop = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell am force-stop com.limelight.noir" -TimeoutMs 6000
@@ -643,16 +650,16 @@ function Connect-Once {
             $ok   = $dAdd.SelectSingleNode("//node[@resource-id='com.limelight.noir:id/addPcButton']")
             if ($edit) {
                 $ec = Get-CenterFromBounds $edit.bounds
-                Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell input tap $($ec[0]) $($ec[1])" -TimeoutMs 5000 | Out-Null
+                Invoke-AdbUiStep $adb $targetSerial "shell input tap $($ec[0]) $($ec[1])"
                 Start-Sleep -Milliseconds 250
-                Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell input text $usbIp" -TimeoutMs 5000 | Out-Null
+                Invoke-AdbUiStep $adb $targetSerial "shell input text $usbIp"
                 Start-Sleep -Milliseconds 250
-                Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell input keyevent 111" -TimeoutMs 5000 | Out-Null
+                Invoke-AdbUiStep $adb $targetSerial "shell input keyevent 111"
                 Start-Sleep -Milliseconds 250
             }
             if ($ok) {
                 $oc = Get-CenterFromBounds $ok.bounds
-                Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell input tap $($oc[0]) $($oc[1])" -TimeoutMs 5000 | Out-Null
+                Invoke-AdbUiStep $adb $targetSerial "shell input tap $($oc[0]) $($oc[1])"
                 Start-Sleep -Seconds 3
             }
         }
@@ -677,7 +684,7 @@ function Connect-Once {
         $hostMatch = Find-HostCardPoint -Doc $dPc -ExpectedHostName $apollo.HostName
     }
     if ($hostMatch.IsAmbiguous) {
-        Write-Host "[MANUAL] Multiple Artemis hosts detected ($($hostMatch.AvailableHosts -join ', ')) and none matched '$($apollo.HostName)'." -ForegroundColor Yellow
+        Write-Host "[MANUAL] Could not identify exactly one host '$($apollo.HostName)' among: $($hostMatch.AvailableHosts -join ', ')." -ForegroundColor Yellow
         Write-Host "         Please tap host '$($apollo.HostName)' -> profile '$($apollo.ProfileName)' manually in Artemis." -ForegroundColor Yellow
         return [PSCustomObject]@{ Success = $true; Verified = $false; Ip = $usbIp; NeedsSelection = $true; Reason = "Ambiguous host" }
     }
@@ -685,7 +692,7 @@ function Connect-Once {
         Write-Host "[WARN] Host '$($apollo.HostName)' was not found in Artemis. Add $usbIp manually if needed." -ForegroundColor Yellow
         return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $usbIp; Reason = "Host not found" }
     }
-    Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell input tap $($hostMatch.Point[0]) $($hostMatch.Point[1])" -TimeoutMs 5000 | Out-Null
+    Invoke-AdbUiStep $adb $targetSerial "shell input tap $($hostMatch.Point[0]) $($hostMatch.Point[1])"
     Start-Sleep -Seconds 2
 
     # 6. Detect pairing PIN or match exact virtual display profile
@@ -698,20 +705,20 @@ function Connect-Once {
             Write-Host "  >>> NEW DEVICE PAIRING PIN: $pin <<<" -ForegroundColor Black -BackgroundColor Yellow
             Write-Host "  Opening Apollo PIN page (https://localhost:47990/pin)..." -ForegroundColor Cyan
             Start-Process "https://localhost:47990/pin"
-            return [PSCustomObject]@{ Success = $true; Verified = $false; Ip = $usbIp; Reason = "PairingPIN" }
+            return [PSCustomObject]@{ Success = $true; Verified = $false; Ip = $usbIp; NeedsSelection = $true; Reason = "PairingPIN" }
         }
 
         $appMatch = Find-AppProfilePoint -Doc $dApp -ExpectedProfileName $apollo.ProfileName
         if ($appMatch.IsAmbiguous) {
-            Write-Host "[MANUAL] Multiple profiles found in Artemis and labels are not exposed to UI automation." -ForegroundColor Yellow
+            Write-Host "[MANUAL] Could not identify exactly one Artemis profile '$($apollo.ProfileName)'." -ForegroundColor Yellow
             Write-Host "         Please tap profile '$($apollo.ProfileName)' manually on your phone." -ForegroundColor Yellow
             return [PSCustomObject]@{ Success = $true; Verified = $false; Ip = $usbIp; NeedsSelection = $true; Reason = "Ambiguous profile" }
         }
         if ($appMatch.Point) {
             Write-Host "[3/3] Starting Virtual Display profile '$($apollo.ProfileName)'..." -ForegroundColor Cyan
-            Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell input tap $($appMatch.Point[0]) $($appMatch.Point[1])" -TimeoutMs 5000 | Out-Null
+            Invoke-AdbUiStep $adb $targetSerial "shell input tap $($appMatch.Point[0]) $($appMatch.Point[1])"
 
-            # 7. Verify real active session before saving LastSyncedIp
+            # 7. Verify the active session before saving the connection target.
             $verified = $false
             for ($w = 0; $w -lt 12; $w++) {
                 Start-Sleep -Milliseconds 1000
@@ -721,11 +728,11 @@ function Connect-Once {
                 }
             }
             if ($verified) {
-                Save-SettingKey -Key "LastSyncedIp" -Value $usbIp
-                Write-Host "[OK] Verified active Apollo virtual display session! Saved LastSyncedIp=$usbIp" -ForegroundColor Green
+                Save-SettingKey -Key "LastSyncedTarget" -Value $syncTarget
+                Write-Host "[OK] Verified active Apollo virtual display session on $targetSerial ($usbIp)." -ForegroundColor Green
                 return [PSCustomObject]@{ Success = $true; Verified = $true; Ip = $usbIp; Reason = "Verified" }
             } else {
-                Write-Host "[WARN] Artemis was tapped, but Apollo virtual display session was not verified within 12s. LastSyncedIp was NOT updated." -ForegroundColor Yellow
+                Write-Host "[WARN] Apollo virtual display session was not verified within 12s." -ForegroundColor Yellow
                 return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $usbIp; Reason = "Session not verified" }
             }
         }
@@ -737,39 +744,45 @@ function Connect-Once {
 
 if ($Watch) {
     Write-Host "=== WATCHDOG ACTIVE (Controlled retry backoff: 15s, 30s, max 3 | Ctrl+C to stop) ===" -ForegroundColor Cyan
-    $connectedIp = $null
+    $observedIp = $null
     $failCount = 0
     $nextRetryAt = [DateTime]::MinValue
     $maxRetries = 3
 
     while ($true) {
-        $ad = Get-AndroidUsbAdapter
-        $curIp = Get-ValidUsbIp $ad
+        try {
+            $ad = Get-AndroidUsbAdapter
+            $curIp = Get-ValidUsbIp $ad
+        } catch {
+            Write-Error $_.Exception.Message
+            exit 1
+        }
         $sessionActive = Test-ApolloVirtualDisplaySession
 
+        if ($curIp -ne $observedIp) {
+            $observedIp = $curIp
+            $failCount = 0
+            $nextRetryAt = [DateTime]::MinValue
+        }
         if (-not $curIp) {
-            if ($connectedIp -or $failCount -gt 0) {
-                Write-Host "[$(Get-Date -Format 'HH:mm:ss')] USB link disconnected. Resetting watchdog state." -ForegroundColor DarkGray
-                $connectedIp = $null
-                $failCount = 0
-                $nextRetryAt = [DateTime]::MinValue
-            }
             Start-Sleep -Seconds 3
             continue
         }
 
         if ($sessionActive) {
-            $connectedIp = $curIp
             $failCount = 0
+            $nextRetryAt = [DateTime]::MinValue
             Start-Sleep -Seconds 4
             continue
         }
 
-        if ($curIp -ne $connectedIp -and $failCount -lt $maxRetries -and [DateTime]::UtcNow -ge $nextRetryAt) {
+        if ($failCount -lt $maxRetries -and [DateTime]::UtcNow -ge $nextRetryAt) {
             Write-Host "`n[$(Get-Date -Format 'HH:mm:ss')] USB link detected ($curIp) -> Attempt $($failCount + 1)/$maxRetries..." -ForegroundColor Green
-            $res = Connect-Once
+            try { $res = Connect-Once } catch {
+                Write-Warning $_.Exception.Message
+                $res = [PSCustomObject]@{ Success = $false; Verified = $false; Reason = $_.Exception.Message }
+            }
             if ($res -and $res.Verified) {
-                $connectedIp = $curIp
                 $failCount = 0
             } elseif ($res -and $res.NeedsSelection) {
                 Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Waiting for manual selection (pausing auto-retry until cable reconnect)." -ForegroundColor Yellow
@@ -788,9 +801,15 @@ if ($Watch) {
         Start-Sleep -Seconds 3
     }
 } else {
-    Connect-Once | Out-Null
+    try { $result = Connect-Once } catch {
+        Write-Error $_.Exception.Message
+        exit 1
+    }
     if (-not $NoPause) {
         Write-Host ""
         Read-Host "Press Enter to close" | Out-Null
     }
+    if ($result.NeedsSelection) { exit 2 }
+    if (-not $result.Success) { exit 1 }
+    exit 0
 }

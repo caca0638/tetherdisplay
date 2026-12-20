@@ -7,7 +7,31 @@
 ## 1. Offline Runtime & Zero Telemetry
 * `AndroidUsbDisplay.exe` contains no `HttpClient`, `WebClient`, `WebRequest`, analytics, telemetry, or external URL calls.
 * The only URL referenced in `src/` is your own local Apollo web interface (`https://localhost:47990`).
-* External downloads (Apollo installer, Artemis APK, Google ADB Platform-Tools) happen **only** during one-time setup inside [scripts/install.ps1](scripts/install.ps1) if those components are missing.
+* [`scripts/install.ps1`](scripts/install.ps1) downloads a dependency only when setup needs its file and a trusted pin supplies an HTTPS URL. [`scripts/connect.ps1`](scripts/connect.ps1) uses cached files and separately installed tools.
+
+### Third-party dependency verification
+
+To enable managed downloads or use cached dependencies, place `dependency-hashes.json` beside the app. Use SHA-256 values from a trusted release source and protect the manifest alongside the application scripts. Files already present in `downloads` require the same verification as new downloads. You can omit `Url` for a file you already placed in `downloads`.
+
+```json
+{
+  "Apollo": {
+    "File": "Apollo-VERSION.exe",
+    "Sha256": "<trusted SHA-256>",
+    "Url": "https://example.com/pinned-apollo-release.exe"
+  },
+  "Artemis": {
+    "File": "artemis-VERSION.apk",
+    "Sha256": "<trusted SHA-256>"
+  },
+  "PlatformTools": {
+    "File": "platform-tools-VERSION-windows.zip",
+    "Sha256": "<trusted SHA-256>"
+  }
+}
+```
+
+Include only the dependencies you want the scripts to manage. Without a pin, install the corresponding component separately. Keep the verified Platform-Tools ZIP in `downloads` so the connector can verify the extracted ADB executable and DLLs before use. ADB already installed on PATH or in a supported SDK directory is managed by that installation.
 
 ## 2. Operating Modes (Safe Mode by Default)
 
@@ -21,7 +45,7 @@ Only when you explicitly enable **"Full Auto (ADB)"** does the app run local `ad
 * **Read-only telemetry:** `getprop`, `wm size`, `dumpsys battery` (for 40 °C thermal alert), `settings get system screen_brightness`, `ip -4 addr show usb0/rndis0/ncm0`.
 * **Connect / Disconnect:** `am start` (`PcView` / `AddComputerManually`), `am force-stop com.limelight.noir`, `uiautomator dump` + `input tap` (matched against your configured Apollo host and virtual display profile; pauses for manual tap if ambiguous).
 * **AMOLED Safe Brightness (manual button):** `settings put system screen_brightness_mode 0` and `settings put system screen_brightness 97` (~38%).
-* **Artemis APK install (only if missing):** `adb -s <serial> install -r downloads\artemis-*.apk`.
+* **Artemis APK install (only if missing):** installs the APK named in the trusted dependency pin.
 
 ## 3. UAC Scope & LAN Stream Encryption
 * **Daily usage requires zero Administrator privileges.**
@@ -30,19 +54,25 @@ Only when you explicitly enable **"Full Auto (ADB)"** does the app run local `ad
 
 ## 4. CI Build Integrity & SHA-256 Verification
 Unsigned open-source binaries can trigger Windows SmartScreen warnings. You have two ways to establish trust:
-1. **Verify the official CI Release package:** Every release ZIP (`AndroidUsbDisplay-win-x64.zip`) and `AndroidUsbDisplay.exe` is built cleanly on Microsoft's `windows-latest` GitHub Actions runner ([.github/workflows/build.yml](.github/workflows/build.yml)), tested by extracting into a clean directory, and published alongside `SHA256SUMS.txt`. Verify your downloaded files match the published release hashes:
+1. **Verify the official CI Release package:** Every release ZIP (`AndroidUsbDisplay-win-x64.zip`) and `AndroidUsbDisplay.exe` is built cleanly on Microsoft's `windows-latest` GitHub Actions runner ([.github/workflows/build.yml](.github/workflows/build.yml)), tested by extracting into a clean directory, and published alongside `SHA256SUMS.txt`. First verify the downloaded ZIP hash, then extract the ZIP before verifying `AndroidUsbDisplay.exe`:
    ```powershell
-   Get-FileHash .\AndroidUsbDisplay-win-x64.zip, .\AndroidUsbDisplay.exe -Algorithm SHA256
+   Get-FileHash .\AndroidUsbDisplay-win-x64.zip -Algorithm SHA256
+   Expand-Archive .\AndroidUsbDisplay-win-x64.zip -DestinationPath .\AndroidUsbDisplay
+   Get-FileHash .\AndroidUsbDisplay\AndroidUsbDisplay.exe -Algorithm SHA256
    ```
    > **Note on local builds:** Two separate compilations with .NET Framework `csc.exe` embed build timestamps and module version IDs (MVID), so a locally compiled `.exe` will **not** produce the exact same SHA-256 hash as the GitHub Actions artifact. `SHA256SUMS.txt` verifies download integrity against the official CI release.
 2. **Build locally from source:** Inspect `src/` and run `.\build.ps1` (or `Start-AndroidUsbDisplay.bat`) to compile directly on your own machine using Windows' built-in `csc.exe`.
 
 ## 5. Stateful Revert
 Click **"Revert / Reset All Settings"** in the app (or run `.\scripts\install.ps1 -RevertAll`) to restore saved pre-install settings from `%ProgramData%\AndroidUsbDisplay\install-backup.json` and `%LOCALAPPDATA%\AndroidUsbDisplay\user-backup.json`:
-* Selected USB adapter IP/DHCP, default gateway, DNS, interface metrics, and network category
+* Saved USB adapter IP/DHCP, default routes, interface metrics, and network category. Setup preserves DNS configuration.
 * Windows USB Selective Suspend and USB hub power-management flags
 * Apollo `sunshine.conf` and `apps.json` originals
 * Secondary display taskbar, screensaver, and `HKCU\...\Run\AndroidUsbDisplay` startup entry
+
+Setup preserves existing IPv4 addresses and routes unless you request DHCP with `-UseDhcp`. Revert resolves all saved adapters by interface GUID and reports any disconnected adapter that still needs to be restored. Older backups without a GUID require the adapter name, MAC address and interface description to match, and contain only one IPv4 address and gateway.
+
+Power backups created by older versions lack the original power plan GUID. To restore those values, pass the original plan's GUID to `install.ps1 -RevertAll -LegacyPowerScheme`. The desktop app applies and restores HKCU preferences in the signed-in account after it validates the machine operation's report.
 
 ---
 

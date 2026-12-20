@@ -18,18 +18,48 @@ namespace AndroidUsbDisplay.Core
         public bool IsPhysicalExternal { get; set; }
     }
 
+    public sealed class UsbAdapterCandidate
+    {
+        public string Name { get; set; }
+        public string Description { get; set; }
+        public string IpAddress { get; set; }
+        public string IPv4Mask { get; set; }
+        public bool IsApipa { get; set; }
+        public bool IsStaticIp { get; set; }
+        public bool HasDefaultGateway { get; set; }
+        public string SubnetPrefix
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(IpAddress)) return "";
+                int lastDot = IpAddress.LastIndexOf('.');
+                return lastDot > 0 ? IpAddress.Substring(0, lastDot) : "";
+            }
+        }
+    }
+
     public sealed class UsbNetworkStatus
     {
         public bool Found { get; set; }
+        public bool MultipleAdaptersDetected { get; set; }
+        public System.Collections.Generic.List<UsbAdapterCandidate> Candidates { get; set; }
         public string AdapterName { get; set; }
         public string Description { get; set; }
         public string IpAddress { get; set; }
+        public string IPv4Mask { get; set; }
+        public string LastError { get; set; }
         public bool IsApipa { get; set; }
         public bool IsStaticIp { get; set; }
         public bool HasDefaultGateway { get; set; }
         public bool IsVpnActive { get; set; }
         public string ActiveVpnName { get; set; }
         public bool IsWifiConnected { get; set; }
+
+        public UsbNetworkStatus()
+        {
+            Candidates = new System.Collections.Generic.List<UsbAdapterCandidate>();
+        }
+
         public string SubnetPrefix
         {
             get
@@ -99,6 +129,7 @@ namespace AndroidUsbDisplay.Core
         public double BatteryTempC { get; set; }
         public int BrightnessPercent { get; set; }
         public string PhoneUsbIp { get; set; }
+        public int? PhoneUsbPrefixLength { get; set; }
         public bool IsArtemisStreaming { get; set; }
         public bool IsArtemisInstalled { get; set; }
 
@@ -172,9 +203,10 @@ namespace AndroidUsbDisplay.Core
             get
             {
                 if (UsbNetwork == null || Android == null) return false;
-                if (!UsbNetwork.Found || string.IsNullOrEmpty(UsbNetwork.SubnetPrefix)) return false;
-                if (string.IsNullOrEmpty(Android.PhoneUsbSubnet)) return false;
-                return !string.Equals(UsbNetwork.SubnetPrefix, Android.PhoneUsbSubnet, StringComparison.OrdinalIgnoreCase);
+                if (!UsbNetwork.Found || UsbNetwork.IsApipa || string.IsNullOrEmpty(UsbNetwork.IPv4Mask)) return false;
+                if (string.IsNullOrEmpty(Android.PhoneUsbIp)) return false;
+                return !NetworkManager.IsSameSubnet(UsbNetwork.IpAddress, UsbNetwork.IPv4Mask,
+                    Android.PhoneUsbIp, Android.PhoneUsbPrefixLength);
             }
         }
     }
