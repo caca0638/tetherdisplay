@@ -5,7 +5,7 @@
 
 Turn an **Android phone or tablet (Android 5.0 – 17+)** into a wired USB second monitor for Windows 10/11 — **100% offline at runtime**, **up to 120 Hz** and **up to 150 Mbps** *(upper limits depending on your device's display panel, USB link, GPU encoder, and Artemis settings)*, with **AMOLED burn-in safeguards** and **stateful install/revert**.
 
-Built as a lightweight native **C# WPF Desktop & System Tray app (~130 KB)** on top of the open-source **Apollo (SudoMaker Virtual Display)** + **Artemis** streaming engine.
+Built as a lightweight native **C# WPF Desktop & System Tray app (~140 KB)** on top of the open-source **Apollo (SudoMaker Virtual Display)** + **Artemis** streaming engine.
 
 ---
 
@@ -15,7 +15,7 @@ Built as a lightweight native **C# WPF Desktop & System Tray app (~130 KB)** on 
 * **100% Offline at Runtime:** Zero external URLs, zero cloud calls, zero telemetry in `AndroidUsbDisplay.exe`. Works over a USB cable even with both PC and Android in Airplane Mode.
 * **Safe Mode by Default (Zero ADB) + Opt-In ADB Automation:**
   * **Safe Mode (Default):** Never launches `adb.exe` or touches your phone screen. Manages PC-side USB adapter health, Apollo virtual display status, and Windows AMOLED settings while you open Artemis manually.
-  * **Full Auto Mode (Opt-In):** Pins your target phone by ADB serial (`-s <serial>`) and requires explicit selection when multiple devices (e.g., phone + Android emulator) are attached. Matches Apollo's configured host and virtual display profile, asks you to pick manually if Artemis labels are ambiguous, saves `LastSyncedIp` only after verifying an active virtual display session, and uses controlled retry backoff in Watchdog mode.
+  * **Full Auto Mode (Opt-In):** Pins your target phone by ADB serial (`-s <serial>`) and requires explicit selection when multiple devices (e.g., phone + Android emulator) are attached. Matches Apollo's configured host and virtual display profile, asks you to pick manually if Artemis labels are ambiguous, caches the verified target (device, IP, host, and profile in the CLI via `LastSyncedTarget`; IP in the app via `LastSyncedIp`) only after confirming an active virtual display session, and uses controlled retry backoff in Watchdog mode.
 * **Physical Monitor Isolation:** Other physical monitors may be shown for visibility, while Start/Stop and Watchdog decisions strictly track Apollo's `SudoMaker` virtual display and verified active session — plugging in a physical HDMI/DisplayPort monitor never confuses the app.
 * **Fast Virtual Display Teardown:** Configures Apollo with `terminate-on-pause = true`, `dd_config_revert_on_disconnect = enabled`, `dd_config_revert_delay = 0`, and `ping_timeout = 2500 ms`. Closing or pausing Artemis tears down the virtual display promptly; unplugging the USB cable mid-stream waits for the `2.5 s` ping timeout before Apollo removes the virtual display and returns open windows to your main screen.
 * **Single-Adapter Setup & Stateful Revert:** Preserves the selected USB adapter's address and gateway, raises its interface metric to prefer other routes, and adjusts its network profile. Use `-UseDhcp` to enable DHCP explicitly. **"Revert / Reset All Settings"** uses the saved snapshots to restore backed-up adapters and settings.
@@ -26,13 +26,13 @@ Built as a lightweight native **C# WPF Desktop & System Tray app (~130 KB)** on 
 ## Quick Start
 
 ### 1. Download Release ZIP or Build from Source
-* Download **`AndroidUsbDisplay-win-x64.zip`** and **`SHA256SUMS.txt`** from **[GitHub Releases](../../releases)**, extract the full archive into a folder *(keep `scripts/` alongside `AndroidUsbDisplay.exe`)*, and launch **`AndroidUsbDisplay.exe`**, **OR**
+* Download **`AndroidUsbDisplay-win-x64.zip`** and **`SHA256SUMS.txt`** from **[GitHub Releases](https://github.com/caca0638/android-usb-display/releases)**, extract the full archive into a folder *(keep `scripts/` alongside `AndroidUsbDisplay.exe`)*, and launch **`AndroidUsbDisplay.exe`**, **OR**
 * Clone this repository and double-click **`Start-AndroidUsbDisplay.bat`** — it compiles `AndroidUsbDisplay.exe` locally with Windows' built-in C# compiler (`csc.exe`, zero SDK required).
 
 ### 2. One-Time Setup & Optimization
 1. Connect your Android device with a data-capable USB cable and enable **USB Tethering** *(no Wi-Fi Hotspot needed; works with mobile data off)*.
 2. Click **"Install & Stability Repair"** in the app *(UAC is requested only for setup or revert)*.
-   * Downloads official **Apollo**, **Artemis (`minSdk 21`)**, and standalone Google **ADB** if missing.
+   * Install **Apollo**, **Artemis (`minSdk 21`)**, and Google **ADB** separately — **or**, for managed SHA-256-verified downloads/caching, place a trusted `dependency-hashes.json` manifest beside the app *(see [SECURITY.md](SECURITY.md) — unverified files are never auto-downloaded or auto-installed)*.
    * Keep **Virtual Display Driver (SudoVDA)** selected during Apollo installation.
    * Targets only the selected USB tethering adapter, disables USB Selective Suspend, merges Apollo's virtual-display and disconnect settings (`lan_encryption_mode = 1`, `ping_timeout = 2500`), and backs up original Windows & Apollo settings for clean reversal.
 3. Create your local username/password at `https://localhost:47990`.
@@ -85,8 +85,11 @@ android-usb-display/
 │       ├── MainWindow.cs         # Native WPF Dark-Glass UI with device picker & watchdog backoff
 │       └── TrayManager.cs        # System tray icon, bilingual menu & thermal alerts
 ├── scripts/
+│   ├── dependencies.ps1          # Shared SHA-256 pinned dependency & Platform-Tools verifier
 │   ├── install.ps1               # Single-adapter stateful setup, non-destructive Apollo merge & -RevertAll
 │   └── connect.ps1               # CLI connector & watchdog matching the app's ADB/Safe Mode rules
+├── tests/
+│   └── verify-behavior.ps1       # Isolated regression fixtures for setup, connector & WPF contracts
 ├── SECURITY.md                   # Offline runtime, ADB scope, encryption & SHA-256 verification
 ├── README.tr.md                  # Turkish documentation
 └── LICENSE                       # MIT License

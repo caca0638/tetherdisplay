@@ -20,7 +20,7 @@ jobs:
       - name: Verify PowerShell scripts syntax
         shell: pwsh
         run: |
-          $files = @("build.ps1", "scripts/install.ps1", "scripts/connect.ps1", "scripts/dependencies.ps1")
+          $files = @("build.ps1", "scripts/install.ps1", "scripts/connect.ps1", "scripts/dependencies.ps1", "tests/verify-behavior.ps1")
           foreach ($f in $files) {
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors) | Out-Null
