@@ -13,7 +13,7 @@ namespace TetherDisplay.Core
 {
     public sealed class ApolloController
     {
-        public const string AppVersion = "3.3.2";
+        public const string AppVersion = "3.3.3";
 
         private readonly string _rootDir;
         private const string ApolloConfigDir = @"C:\Program Files\Apollo\config";
@@ -180,6 +180,7 @@ namespace TetherDisplay.Core
             return usb != null &&
                    usb.Found &&
                    !usb.IsApipa &&
+                   !usb.IsLinkStalled &&
                    !usb.MultipleAdaptersDetected &&
                    !string.IsNullOrEmpty(usb.IpAddress) &&
                    !isSubnetMismatch;
@@ -400,6 +401,81 @@ namespace TetherDisplay.Core
         public ActionResult RunRevertAllElevated()
         {
             return RunElevatedInstallScript("-RevertAll -NoPause", true);
+        }
+
+        public ActionResult RunResetUsbLinkElevated(string targetAdapterName)
+        {
+            if (string.IsNullOrWhiteSpace(targetAdapterName))
+            {
+                return new ActionResult
+                {
+                    Success = false,
+                    Message = Strings.CurrentLang == "tr"
+                        ? "USB hattını yenilemek için doğrulanmış bir USB ağ adaptörü gerekli."
+                        : "A verified USB network adapter is required to reset the USB link."
+                };
+            }
+
+            string scriptPath = GetInstallScriptPath();
+            if (!File.Exists(scriptPath))
+            {
+                return new ActionResult
+                {
+                    Success = false,
+                    Message = "install.ps1 bulunamadı / not found: " + scriptPath
+                };
+            }
+
+            string runId = Guid.NewGuid().ToString("N");
+            DateTime startUtc = DateTime.UtcNow;
+            string safeAdapter = targetAdapterName.Replace("\"", "");
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath +
+                                "\" -ResetUsbLink -AdapterName \"" + safeAdapter + "\" -RunId \"" + runId + "\" -NoPause",
+                    Verb = "runas",
+                    UseShellExecute = true
+                };
+
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null)
+                    {
+                        return new ActionResult { Success = false, Message = "Elevated process could not start." };
+                    }
+                    proc.WaitForExit();
+
+                    bool reportSucceeded;
+                    string opLabel = Strings.CurrentLang == "tr" ? "USB Hattı Yenileme" : "USB Link Reset";
+                    string summary = ReadLastReportForMode(LastReportPath, startUtc, proc.ExitCode, "UsbReset", opLabel, runId, out reportSucceeded);
+                    return new ActionResult
+                    {
+                        Success = (proc.ExitCode == 0 && reportSucceeded),
+                        Message = summary
+                    };
+                }
+            }
+            catch (Win32Exception wex)
+            {
+                if (wex.NativeErrorCode == 1223)
+                {
+                    return new ActionResult
+                    {
+                        Success = false,
+                        Message = Strings.CurrentLang == "tr"
+                            ? "UAC onayı iptal edildi — USB adaptörü yenilenmedi."
+                            : "UAC approval was cancelled — USB adapter was not reset."
+                    };
+                }
+                return new ActionResult { Success = false, Message = "Win32 error (" + wex.NativeErrorCode + "): " + wex.Message };
+            }
+            catch (Exception ex)
+            {
+                return new ActionResult { Success = false, Message = "Script error: " + ex.Message };
+            }
         }
 
         public ActionResult RunSwitchUsbToDhcpElevated(string targetAdapterName)
@@ -785,8 +861,11 @@ namespace TetherDisplay.Core
             var usb = snapshot != null ? snapshot.UsbNetwork : null;
             if (usb != null)
             {
+                string linkSpeedMbps = usb.LinkSpeedBps >= 0
+                    ? Math.Round(usb.LinkSpeedBps / 1000000.0, 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : "Unknown";
                 sb.AppendLine(string.Format(
-                    "USB: Found={0}, MultipleAdapters={1}, Apipa={2}, StaticIp={3}, HasGateway={4}, SubnetMismatch={5}, VpnActive={6}, WifiConnected={7}, Metric={8}",
+                    "USB: Found={0}, MultipleAdapters={1}, Apipa={2}, StaticIp={3}, HasGateway={4}, SubnetMismatch={5}, VpnActive={6}, WifiConnected={7}, LinkSpeedMbps={8}, Metric={9}",
                     usb.Found,
                     usb.MultipleAdaptersDetected,
                     usb.IsApipa,
@@ -795,13 +874,14 @@ namespace TetherDisplay.Core
                     snapshot.IsSubnetMismatch,
                     usb.IsVpnActive,
                     usb.IsWifiConnected,
+                    linkSpeedMbps,
                     usb.InterfaceMetric.HasValue
                         ? (usb.InterfaceMetric.Value > 0 ? usb.InterfaceMetric.Value.ToString() : "Auto")
                         : "Unknown"));
             }
             else
             {
-                sb.AppendLine("USB: Found=False, MultipleAdapters=False, Apipa=False, StaticIp=False, HasGateway=False, SubnetMismatch=False, VpnActive=False, WifiConnected=False, Metric=Unknown");
+                sb.AppendLine("USB: Found=False, MultipleAdapters=False, Apipa=False, StaticIp=False, HasGateway=False, SubnetMismatch=False, VpnActive=False, WifiConnected=False, LinkSpeedMbps=Unknown, Metric=Unknown");
             }
 
             var adb = snapshot != null ? snapshot.Android : null;

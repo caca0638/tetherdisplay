@@ -69,6 +69,7 @@ namespace TetherDisplay.UI
         private StackPanel _wizardActions;
         private Button _wizRepairBtn;
         private Button _wizDhcpBtn;
+        private Button _wizResetUsbBtn;
         private Button _wizCopyIpBtn;
         private Button _wizPinBtn;
         private Button _wizExtendBtn;
@@ -328,6 +329,7 @@ namespace TetherDisplay.UI
             _wizardPillTexts[3].Text = "4 " + Strings.T("wiz_p4");
             _wizRepairBtn.Content = Strings.T("wiz_step1_btn");
             _wizDhcpBtn.Content = Strings.T("btn_switch_dhcp");
+            _wizResetUsbBtn.Content = Strings.T("btn_reset_usb");
             _wizCopyIpBtn.Content = Strings.T("wiz_copy_ip_btn");
             _wizPinBtn.Content = Strings.T("wiz_pin_btn");
             _wizExtendBtn.Content = Strings.T("wiz_extend_btn");
@@ -585,6 +587,10 @@ namespace TetherDisplay.UI
             _wizDhcpBtn.Margin = new Thickness(0, 0, 6, 0);
             _wizDhcpBtn.Click += async (s, e) => await OnSwitchUsbToDhcpClickedAsync();
 
+            _wizResetUsbBtn = CreateSmallButton("Reset USB Link", AccentAmber, BrushOf("#111827"));
+            _wizResetUsbBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizResetUsbBtn.Click += async (s, e) => await OnResetUsbLinkClickedAsync();
+
             _wizCopyIpBtn = CreateSmallButton("Copy IP", AccentBlue, Brushes.White);
             _wizCopyIpBtn.Margin = new Thickness(0, 0, 6, 0);
             _wizCopyIpBtn.Click += (s, e) => CopyCurrentUsbIp();
@@ -602,6 +608,7 @@ namespace TetherDisplay.UI
 
             _wizardActions.Children.Add(_wizRepairBtn);
             _wizardActions.Children.Add(_wizDhcpBtn);
+            _wizardActions.Children.Add(_wizResetUsbBtn);
             _wizardActions.Children.Add(_wizCopyIpBtn);
             _wizardActions.Children.Add(_wizPinBtn);
             _wizardActions.Children.Add(_wizExtendBtn);
@@ -995,6 +1002,7 @@ namespace TetherDisplay.UI
                         _watchdogNextRetryUtc = DateTime.MinValue;
                     }
                     else if (!string.IsNullOrEmpty(curIp) && !_watchdogPaused && !snap.IsStaleVirtualDisplay && !snap.IsSubnetMismatch &&
+                             (snap.UsbNetwork == null || !snap.UsbNetwork.IsLinkStalled) &&
                              snap.Apollo.Running && snap.Android.Connected && !snap.Android.SelectionRequired)
                     {
                         if (_watchdogFailCount < 3 && DateTime.UtcNow >= _watchdogNextRetryUtc)
@@ -1074,7 +1082,7 @@ namespace TetherDisplay.UI
             bool staleVda = s.IsStaleVirtualDisplay;
             bool canStop = active || staleVda;
             bool adbOn = _settings.AutoAdbEnabled;
-            bool hasWarning = staleVda || s.IsSubnetMismatch || (s.UsbNetwork.Found && s.UsbNetwork.IsApipa) || !s.Apollo.Running || !s.Apollo.InstantDisconnectConfigured || !s.Apollo.SudoVdaHealthy;
+            bool hasWarning = staleVda || s.IsSubnetMismatch || (s.UsbNetwork.Found && (s.UsbNetwork.IsApipa || s.UsbNetwork.IsLinkStalled)) || !s.Apollo.Running || !s.Apollo.InstantDisconnectConfigured || !s.Apollo.SudoVdaHealthy;
 
             // Header pill
             if (active)
@@ -1095,7 +1103,7 @@ namespace TetherDisplay.UI
                 _statusPillText.Text = Strings.T("status_apollo_off");
                 _statusPill.Background = AccentRedDark;
             }
-            else if (s.UsbNetwork.Found && !s.UsbNetwork.IsApipa && !s.IsSubnetMismatch)
+            else if (s.UsbNetwork.Found && !s.UsbNetwork.IsApipa && !s.UsbNetwork.IsLinkStalled && !s.IsSubnetMismatch)
             {
                 _statusDot.Fill = AccentBlue;
                 _statusPillText.Text = Strings.T("status_ready");
@@ -1164,7 +1172,13 @@ namespace TetherDisplay.UI
             }
 
             // Card 2: USB Network
-            if (s.UsbNetwork.Found && !s.UsbNetwork.IsApipa && !string.IsNullOrEmpty(s.UsbNetwork.IpAddress))
+            if (s.UsbNetwork.Found && s.UsbNetwork.IsLinkStalled)
+            {
+                _cardUsbMain.Text = Strings.T("val_link_stalled");
+                _cardUsbMain.Foreground = AccentAmber;
+                _cardUsbSub.Text = Strings.T("val_link_stalled_sub");
+            }
+            else if (s.UsbNetwork.Found && !s.UsbNetwork.IsApipa && !string.IsNullOrEmpty(s.UsbNetwork.IpAddress))
             {
                 _cardUsbMain.Text = s.UsbNetwork.IpAddress;
                 _cardUsbMain.Foreground = s.IsSubnetMismatch ? AccentAmber : TextPrimary;
@@ -1285,6 +1299,10 @@ namespace TetherDisplay.UI
             {
                 ShowAlert(Strings.T("alert_multi_adb"), Strings.T("alert_hide_btn"), HideAlert);
             }
+            else if (s.UsbNetwork != null && s.UsbNetwork.Found && s.UsbNetwork.IsLinkStalled)
+            {
+                ShowAlert(Strings.T("alert_link_stalled"), Strings.T("btn_reset_usb"), async () => await OnResetUsbLinkClickedAsync());
+            }
             else if (adbOn && s.IsSubnetMismatch)
             {
                 if (s.UsbNetwork != null && s.UsbNetwork.IsStaticIp)
@@ -1332,7 +1350,7 @@ namespace TetherDisplay.UI
             if (s == null) return;
             bool step1Ok = ApolloController.IsStep1Ready(s.Apollo);
             bool step2Ok = ApolloController.IsStep2Ready(s.UsbNetwork, s.IsSubnetMismatch);
-            bool step3Ok = s.IsAndroidSessionActive;
+            bool step3Ok = step2Ok && s.IsAndroidSessionActive;
             var allPhysDisplays = new System.Collections.Generic.List<DisplayInfo>();
             if (s.PrimaryDisplay != null) allPhysDisplays.Add(s.PrimaryDisplay);
             if (s.ApolloVirtualDisplay != null) allPhysDisplays.Add(s.ApolloVirtualDisplay);
@@ -1368,6 +1386,7 @@ namespace TetherDisplay.UI
 
             _wizRepairBtn.Visibility = Visibility.Collapsed;
             _wizDhcpBtn.Visibility = Visibility.Collapsed;
+            _wizResetUsbBtn.Visibility = Visibility.Collapsed;
             _wizCopyIpBtn.Visibility = Visibility.Collapsed;
             _wizPinBtn.Visibility = Visibility.Collapsed;
             _wizExtendBtn.Visibility = Visibility.Collapsed;
@@ -1391,7 +1410,12 @@ namespace TetherDisplay.UI
             }
             else if (activeIdx == 1)
             {
-                if (s.IsSubnetMismatch && s.UsbNetwork != null && s.Android != null &&
+                if (s.UsbNetwork != null && s.UsbNetwork.Found && s.UsbNetwork.IsLinkStalled)
+                {
+                    _wizardStepText.Text = Strings.T("wiz_step2_stalled");
+                    _wizResetUsbBtn.Visibility = Visibility.Visible;
+                }
+                else if (s.IsSubnetMismatch && s.UsbNetwork != null && s.Android != null &&
                     !string.IsNullOrEmpty(s.UsbNetwork.IpAddress) && !string.IsNullOrEmpty(s.Android.PhoneUsbIp))
                 {
                     if (s.UsbNetwork.IsStaticIp)
@@ -1420,7 +1444,7 @@ namespace TetherDisplay.UI
                 _wizardStepText.Text = !string.IsNullOrEmpty(ip)
                     ? Strings.F("wiz_step3_fmt", ip, profileName)
                     : Strings.F("wiz_step3_wait", profileName);
-                _wizCopyIpBtn.Visibility = (!string.IsNullOrEmpty(ip) && !s.IsSubnetMismatch) ? Visibility.Visible : Visibility.Collapsed;
+                _wizCopyIpBtn.Visibility = (!string.IsNullOrEmpty(ip) && !s.IsSubnetMismatch && (s.UsbNetwork == null || !s.UsbNetwork.IsLinkStalled)) ? Visibility.Visible : Visibility.Collapsed;
                 _wizPinBtn.Visibility = Visibility.Visible;
             }
             else if (activeIdx == 3)
@@ -1437,11 +1461,69 @@ namespace TetherDisplay.UI
             _wizardActions.Visibility =
                 (_wizRepairBtn.Visibility == Visibility.Visible ||
                  _wizDhcpBtn.Visibility == Visibility.Visible ||
+                 _wizResetUsbBtn.Visibility == Visibility.Visible ||
                  _wizCopyIpBtn.Visibility == Visibility.Visible ||
                  _wizPinBtn.Visibility == Visibility.Visible ||
                  _wizExtendBtn.Visibility == Visibility.Visible ||
                  _wizScaleBtn.Visibility == Visibility.Visible)
                 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private async Task OnResetUsbLinkClickedAsync()
+        {
+            if (_isBusy) return;
+            if (_lastSnapshot == null || _lastSnapshot.UsbNetwork == null ||
+                !_lastSnapshot.UsbNetwork.Found || _lastSnapshot.UsbNetwork.MultipleAdaptersDetected ||
+                string.IsNullOrWhiteSpace(_lastSnapshot.UsbNetwork.AdapterName))
+            {
+                AppendLog(Strings.T("val_enable_tether"));
+                return;
+            }
+
+            _isBusy = true;
+            _wizResetUsbBtn.IsEnabled = false;
+            _wizDhcpBtn.IsEnabled = false;
+            _repairBtn.IsEnabled = false;
+            _revertBtn.IsEnabled = false;
+            try
+            {
+                string candidateAdapter = _lastSnapshot.UsbNetwork.AdapterName;
+                bool allowAdb = _settings.AutoAdbEnabled;
+                string selectedSerial = _settings.SelectedDeviceSerial;
+
+                var fresh = await Task.Run(() => CaptureSnapshot(allowAdb, selectedSerial));
+                _lastSnapshot = fresh;
+                if (fresh == null || fresh.UsbNetwork == null || !fresh.UsbNetwork.Found ||
+                    fresh.UsbNetwork.MultipleAdaptersDetected ||
+                    !string.Equals(fresh.UsbNetwork.AdapterName, candidateAdapter, StringComparison.OrdinalIgnoreCase))
+                {
+                    AppendLog(Strings.T("log_reset_usb_changed"));
+                    return;
+                }
+                if (!fresh.UsbNetwork.IsLinkStalled)
+                {
+                    AppendLog(Strings.T("log_reset_usb_recovered"));
+                    return;
+                }
+
+                string adapter = fresh.UsbNetwork.AdapterName;
+                AppendLog(Strings.F("log_reset_usb_start", adapter));
+                var res = await Task.Run(() => _apollo.RunResetUsbLinkElevated(adapter));
+                AppendLog((res.Success ? "[OK] " : "[INFO/FAIL] ") + res.Message);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[ERR] " + ex.Message);
+            }
+            finally
+            {
+                _isBusy = false;
+                _wizResetUsbBtn.IsEnabled = true;
+                _wizDhcpBtn.IsEnabled = true;
+                _repairBtn.IsEnabled = true;
+                _revertBtn.IsEnabled = true;
+            }
+            await RefreshStatusAsync();
         }
 
         private async Task OnSwitchUsbToDhcpClickedAsync()
@@ -1539,6 +1621,11 @@ namespace TetherDisplay.UI
             if (_lastSnapshot == null || _lastSnapshot.UsbNetwork == null || string.IsNullOrEmpty(_lastSnapshot.UsbNetwork.IpAddress))
             {
                 AppendLog(Strings.T("val_enable_tether"));
+                return;
+            }
+            if (_lastSnapshot.UsbNetwork.IsLinkStalled)
+            {
+                AppendLog("[WARN] " + Strings.T("alert_link_stalled"));
                 return;
             }
             string ip = _lastSnapshot.UsbNetwork.IpAddress;
@@ -1716,7 +1803,11 @@ namespace TetherDisplay.UI
                     // Safe Mode (Zero ADB)
                     if (!_settings.AutoAdbEnabled)
                     {
-                        if (snap.UsbNetwork.Found && !snap.UsbNetwork.IsApipa && !string.IsNullOrEmpty(snap.UsbNetwork.IpAddress))
+                        if (snap.UsbNetwork.Found && snap.UsbNetwork.IsLinkStalled)
+                        {
+                            AppendLog("[WARN] " + Strings.T("alert_link_stalled"));
+                        }
+                        else if (snap.UsbNetwork.Found && !snap.UsbNetwork.IsApipa && !string.IsNullOrEmpty(snap.UsbNetwork.IpAddress))
                         {
                             bool copied = false;
                             try
@@ -1760,6 +1851,12 @@ namespace TetherDisplay.UI
                     if (!snap.UsbNetwork.Found || snap.UsbNetwork.IsApipa || string.IsNullOrEmpty(snap.UsbNetwork.IpAddress))
                     {
                         AppendLog(Strings.T("val_enable_tether"));
+                        return false;
+                    }
+
+                    if (snap.UsbNetwork.IsLinkStalled)
+                    {
+                        AppendLog("[WARN] " + Strings.T("alert_link_stalled"));
                         return false;
                     }
 

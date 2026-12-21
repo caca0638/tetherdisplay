@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.3.3
+
+- Added a USB link reset that restarts only the selected tethering adapter and checks for a positive link speed and usable IPv4 address before reporting success.
+- The setup wizard detects USB adapters stuck at 0 bps, diagnostics include link speed, and Artemis offline dialogs get their own troubleshooting message.
+
 ## v3.3.2
 
 - Fixed single-adapter discovery on Windows PowerShell 5.1.

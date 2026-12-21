@@ -485,6 +485,21 @@ namespace TetherDisplay.Core
             return point;
         }
 
+        public static bool IsHostOfflineDialog(XmlDocument doc)
+        {
+            if (doc == null) return false;
+            if (doc.SelectSingleNode("//node[@resource-id='com.limelight.noir:id/grid_image']") != null)
+                return false;
+
+            var msgNode = doc.SelectSingleNode("//node[@resource-id='android:id/message']");
+            if (msgNode != null && Regex.IsMatch(GetAttr(msgNode, "text"), @"\b\d{4}\b"))
+                return false;
+
+            return doc.SelectSingleNode("//node[@resource-id='android:id/alertTitle']") != null ||
+                   doc.SelectSingleNode("//node[@resource-id='android:id/select_dialog_listview']") != null ||
+                   doc.SelectSingleNode("//node[@resource-id='android:id/list']") != null;
+        }
+
         public ActionResult ConnectStream(
             string serial,
             string usbIp,
@@ -558,8 +573,7 @@ namespace TetherDisplay.Core
                     RunForDevice(adb, serial, string.Format("shell input tap {0} {1}", hostPt[0], hostPt[1]), 4000);
                     Thread.Sleep(1700);
                     var dFastApp = DumpUi(adb, serial, "aud_fapp.xml");
-                    bool isOfflineMenu = dFastApp != null && dFastApp.SelectSingleNode("//node[@resource-id='android:id/alertTitle']") != null &&
-                                         dFastApp.SelectSingleNode("//node[@resource-id='com.limelight.noir:id/grid_image']") == null;
+                    bool isOfflineMenu = IsHostOfflineDialog(dFastApp);
                     if (!isOfflineMenu && dFastApp != null)
                     {
                         var fastRes = HandleAppViewOrPin(adb, serial, dFastApp, usbIp, expectedHostName, expectedProfileName, logCallback);
@@ -677,6 +691,18 @@ namespace TetherDisplay.Core
                         Message = "PIN (" + expectedHostName + "): " + mPin.Groups[1].Value
                     };
                 }
+            }
+
+            if (IsHostOfflineDialog(dApp))
+            {
+                return new ActionResult
+                {
+                    Success = false,
+                    NeedsManualSelection = false,
+                    Message = Strings.CurrentLang == "tr"
+                        ? string.Format("Artemis '{0}' bilgisayarına ulaşamıyor (Çevrimdışı/Yenileniyor menüsü). USB hattını kontrol edip tekrar deneyin.", expectedHostName)
+                        : string.Format("Artemis cannot reach '{0}' (offline/refreshing menu). Check or reset the USB link and try again.", expectedHostName)
+                };
             }
 
             bool appAmbig;

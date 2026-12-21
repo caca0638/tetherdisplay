@@ -12,7 +12,8 @@ $names = @("Test-RecordedAdapter", "Get-AdapterIPv4", "Get-AdapterDefaultRoutes"
     "Restore-AdapterSnapshot", "Get-UsbSelectiveSuspendIndices",
     "Resolve-TargetAdbDevice", "Get-CenterFromBounds", "Find-HostCardPoint", "Find-AppProfilePoint",
     "Save-ApolloOriginals", "Write-AtomicTextFile", "Write-JsonFile", "New-MachineBackup",
-    "Select-TargetUsbAdapter", "Save-UsbAdapterBackup", "Wait-UsbDhcpLease", "Invoke-UsbDhcpSwitch",
+    "Select-TargetUsbAdapter", "Save-UsbAdapterBackup", "Test-UsableUsbIPv4Address", "Wait-UsbDhcpLease", "Invoke-UsbDhcpSwitch",
+    "Wait-UsbLinkReady", "Invoke-UsbLinkReset",
     "Add-StepResult", "Save-RunReport", "Set-TetherDisplayProfileCover")
 $definitions = foreach ($file in $install, $connect) {
     $parseErrors = $null
@@ -149,6 +150,80 @@ Assert-Behavior (-not (Test-RecordedAdapter $adapter ([PSCustomObject]@{ Name = 
     }
 }
 
+& {
+    $fixtureDir = Join-Path ([IO.Path]::GetTempPath()) ("tetherdisplay-usb-reset-" + [guid]::NewGuid())
+    [void][IO.Directory]::CreateDirectory($fixtureDir)
+    $reportFile = Join-Path $fixtureDir "last-run-report.json"
+    $machineBackup = Join-Path $fixtureDir "install-backup.json"
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $RunId = [guid]::NewGuid().ToString("N")
+    $usbAdapterName = "Ethernet 3"
+    $restartedAdapters = New-Object 'System.Collections.Generic.List[string]'
+    function Get-CandidateUsbAdapters { [PSCustomObject]@{ Name = $usbAdapterName; InterfaceIndex = 9 } }
+    function Restart-NetAdapter {
+        [CmdletBinding(SupportsShouldProcess)] param([string[]]$Name)
+        $restartedAdapters.AddRange($Name)
+    }
+    function Get-NetAdapter {
+        [CmdletBinding()] param($Name)
+        if ($Name -ne $usbAdapterName -or $restartedAdapters.Count -ne 1) { throw "Unexpected link lookup" }
+        [PSCustomObject]@{
+            Name = $usbAdapterName; InterfaceIndex = 9; Status = $case.LinkStatus
+            Speed = [uint64]$case.Speed; LinkSpeed = "425.9 Mbps"
+        }
+    }
+    function Get-NetIPAddress {
+        [CmdletBinding()] param($InterfaceIndex, $AddressFamily)
+        if ($InterfaceIndex -ne 9 -or $AddressFamily -ne "IPv4") { throw "Unexpected address lookup" }
+        [PSCustomObject]@{ IPAddress = $case.Ip; PrefixOrigin = "Manual"; AddressState = $case.AddressState }
+    }
+    function Start-Sleep { param($Seconds) }
+    try {
+        $originalBackup = '{"sentinel":"original install-backup"}'
+        [IO.File]::WriteAllText($machineBackup, $originalBackup)
+        foreach ($case in @(
+            @{ Label = "positive speed with a usable static address"; Name = $usbAdapterName; LinkStatus = "Up"; Speed = 425900000; Ip = "192.0.2.43"; AddressState = "Preferred"; Succeeds = $true; Restarts = $true },
+            @{ Label = "zero raw speed with a usable address"; Name = $usbAdapterName; LinkStatus = "Up"; Speed = 0; Ip = "192.0.2.43"; AddressState = "Preferred"; Succeeds = $false; Restarts = $true },
+            @{ Label = "positive speed with APIPA"; Name = $usbAdapterName; LinkStatus = "Up"; Speed = 425900000; Ip = "169.254.15.30"; AddressState = "Preferred"; Succeeds = $false; Restarts = $true },
+            @{ Label = "a down adapter with a usable address"; Name = $usbAdapterName; LinkStatus = "Down"; Speed = 425900000; Ip = "192.0.2.43"; AddressState = "Preferred"; Succeeds = $false; Restarts = $true },
+            @{ Label = "a tentative address with positive speed"; Name = $usbAdapterName; LinkStatus = "Up"; Speed = 425900000; Ip = "192.0.2.43"; AddressState = "Tentative"; Succeeds = $false; Restarts = $true },
+            @{ Label = "a missing adapter name"; Name = ""; Succeeds = $false; Restarts = $false },
+            @{ Label = "a non-USB adapter name"; Name = "Wi-Fi"; Succeeds = $false; Restarts = $false }
+        )) {
+            $completedSteps = New-Object System.Collections.ArrayList
+            $failedSteps = New-Object System.Collections.ArrayList
+            $skippedSteps = New-Object System.Collections.ArrayList
+            $restartedAdapters.Clear()
+            $exitCode = Invoke-UsbLinkReset $case.Name
+            $report = Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json
+            $expectedStatus = if ($case.Succeeds) { "Succeeded" } else { "Failed" }
+            $expectedExitCode = if ($case.Succeeds) { 0 } else { 1 }
+            $expectedName = if ($case.Restarts) { $usbAdapterName } else { "" }
+            Assert-Behavior ($report.Mode -eq "UsbReset" -and $report.RunId -eq $RunId -and
+                $report.SelectedAdapter -eq $expectedName -and $report.Status -eq $expectedStatus -and
+                $exitCode -eq $expectedExitCode) "USB reset reports $expectedStatus for $($case.Label)"
+            if ($case.Restarts) {
+                Assert-Behavior ($restartedAdapters.Count -eq 1 -and $restartedAdapters[0] -eq $usbAdapterName) "USB reset restarts only the verified adapter"
+            } else {
+                Assert-Behavior ($restartedAdapters.Count -eq 0) "USB reset rejects $($case.Label) without restarting anything"
+            }
+            if ($case.Succeeds) {
+                Assert-Behavior ($report.FailedSteps.Count -eq 0) "A recovered link has no failed steps"
+            } else {
+                Assert-Behavior ($report.FailedSteps.Count -eq 1 -and $report.FailedSteps[0].Step -eq "NetworkAdapter") "An unsuccessful USB reset records a network failure"
+                if ($case.Restarts) {
+                    Assert-Behavior ($report.FailedSteps[0].Detail -match "Turn USB tethering off and on.*unplug and reconnect") "An unrecovered link suggests toggling USB tethering or reconnecting the cable"
+                }
+            }
+            Assert-Behavior ([IO.File]::ReadAllText($machineBackup) -ceq $originalBackup) "USB reset preserves the original install backup"
+        }
+    } finally {
+        [IO.File]::Delete($reportFile)
+        [IO.File]::Delete($machineBackup)
+        [IO.Directory]::Delete($fixtureDir)
+    }
+}
+
 if (-not $PowerShellOnly) {
     Assert-Behavior ([TetherDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.254.0", "192.0.3.6", 23)) "Subnet selection supports a /23 across different third octets"
     Assert-Behavior (-not [TetherDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.255.0", "192.0.2.130", 25)) "Subnet selection rejects addresses outside the phone's /25"
@@ -231,6 +306,14 @@ if (-not $PowerShellOnly) {
     $usb.IsApipa = $true
     Assert-Behavior (-not [TetherDisplay.Core.ApolloController]::IsStep2Ready($usb, $false)) "Wizard step 2 rejects APIPA"
     $usb.IsApipa = $false
+    Assert-Behavior ($usb.LinkSpeedBps -eq -1 -and -not $usb.IsLinkStalled) "Unknown USB link speed is distinct from a stalled link"
+    $usb.LinkSpeedBps = 0
+    Assert-Behavior ($usb.IsLinkStalled -and -not [TetherDisplay.Core.ApolloController]::IsStep2Ready($usb, $false)) "Wizard step 2 rejects a found USB link at 0 bps despite a usable IP"
+    $usb.Found = $false
+    Assert-Behavior (-not $usb.IsLinkStalled) "An absent USB link does not count as stalled"
+    $usb.Found = $true
+    $usb.LinkSpeedBps = 426000000
+    Assert-Behavior (-not $usb.IsLinkStalled -and [TetherDisplay.Core.ApolloController]::IsStep2Ready($usb, $false)) "Wizard step 2 accepts a recovered USB link"
 
     foreach ($boundary in "CLIENT DISCONNECTED", "Virtual Display removed successfully",
         "Configuration UI available at https://localhost:47990", "Registered Apollo mDNS service") {
@@ -267,7 +350,7 @@ if (-not $PowerShellOnly) {
     Assert-Behavior ($report -match '(?m)^Display: .*Topology=Extend.*1920x1080.*PhysicalDisplays=2' -and
         $report -match '(?m)^USB: Found=True, MultipleAdapters=False' -and
         $report -match '(?m)^ADB: Found=True, Connected=True, SelectionRequired=False, DeviceCount=1') "Diagnostics include display, USB and ADB summaries"
-    Assert-Behavior ($report -match '(?m)^USB: [^\r\n]*, Metric=9999\r?$') "USB diagnostics end with the numeric interface metric"
+    Assert-Behavior ($report -match '(?m)^USB: [^\r\n]*, LinkSpeedMbps=426, Metric=9999\r?$') "USB diagnostics put link speed in Mbps before the final interface metric"
     Assert-Behavior ($report -match '(?m)^ManifestPresent: True\r?$' -and
         $report -match '(?m)^LastInstallReport: Status=Partial, FailedSteps=ApolloDriver,NetworkAdapter\r?$') "Diagnostics retain manifest and named install-step results"
     $privateStep = "MySecretPC-RFCW999TEST"
@@ -331,6 +414,15 @@ if (-not $PowerShellOnly) {
     Assert-Behavior ($csHit[0] -eq $psHit.Point[0] -and -not $ambiguous) "Both connectors accept the same exact host"
     $csProfile = [TetherDisplay.Core.AdbClient]::FindAppProfileTapPoint([xml]$profileXml, "Virtual", [ref]$ambiguous)
     Assert-Behavior (-not $csProfile -and $ambiguous) "WPF requires manual selection for duplicate profile labels"
+    foreach ($resourceId in "android:id/alertTitle", "android:id/select_dialog_listview", "android:id/list") {
+        $dialog = [xml]"<hierarchy><node resource-id='$resourceId' /></hierarchy>"
+        Assert-Behavior ([TetherDisplay.Core.AdbClient]::IsHostOfflineDialog($dialog)) "Artemis recognizes an offline dialog containing $resourceId"
+    }
+    $pinDialog = [xml]"<hierarchy><node resource-id='android:id/alertTitle'/><node resource-id='android:id/message' text='Enter PIN 1234'/></hierarchy>"
+    $appGrid = [xml]"<hierarchy><node resource-id='android:id/list'><node resource-id='com.limelight.noir:id/grid_image'/></node></hierarchy>"
+    Assert-Behavior (-not [TetherDisplay.Core.AdbClient]::IsHostOfflineDialog($pinDialog)) "A pairing PIN dialog is not an Artemis offline dialog"
+    Assert-Behavior (-not [TetherDisplay.Core.AdbClient]::IsHostOfflineDialog($appGrid)) "An Artemis app grid is not an offline dialog"
+    Assert-Behavior (-not [TetherDisplay.Core.AdbClient]::IsHostOfflineDialog($null)) "A missing Artemis UI dump does not imply an offline dialog"
 }
 
 . (Join-Path $root "scripts\dependencies.ps1")
@@ -486,6 +578,14 @@ try {
     [IO.File]::WriteAllText($reportPath, '{"RunId":"dhcp-run","Mode":"DhcpSwitch","Status":"Failed","FailedSteps":[{"Step":"NetworkAdapter","Detail":"Turn USB tethering off and on."}]}')
     [void][TetherDisplay.Core.ApolloController]::ReadLastReportForMode($reportPath, $startUtc, 1, "DhcpSwitch", "Switch to DHCP", "dhcp-run", [ref]$ok)
     Assert-Behavior (-not $ok) "A DHCP switch without a lease is reported as unsuccessful"
+    [IO.File]::WriteAllText($reportPath, '{"RunId":"reset-run","Mode":"UsbReset","Status":"Succeeded","SelectedAdapter":"Ethernet 3","FailedSteps":[]}')
+    [void][TetherDisplay.Core.ApolloController]::ReadLastReportForMode($reportPath, $startUtc, 0, "UsbReset", "Reset USB link", "reset-run", [ref]$ok)
+    Assert-Behavior $ok "A successful USB reset report matches the mode and run ID"
+    [void][TetherDisplay.Core.ApolloController]::ReadLastReportForMode($reportPath, $startUtc, 0, "DhcpSwitch", "Switch to DHCP", "reset-run", [ref]$ok)
+    Assert-Behavior (-not $ok) "A USB reset report cannot authorize a DHCP switch"
+    [IO.File]::WriteAllText($reportPath, '{"RunId":"reset-run","Mode":"UsbReset","Status":"Failed","FailedSteps":[{"Step":"NetworkAdapter","Detail":"Reconnect the USB cable."}]}')
+    [void][TetherDisplay.Core.ApolloController]::ReadLastReportForMode($reportPath, $startUtc, 1, "UsbReset", "Reset USB link", "reset-run", [ref]$ok)
+    Assert-Behavior (-not $ok) "An unrecovered USB link is reported as unsuccessful"
 } finally {
     if ([IO.File]::Exists($reportPath)) { [IO.File]::Delete($reportPath) }
 }

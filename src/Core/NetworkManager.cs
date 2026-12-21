@@ -105,6 +105,8 @@ namespace TetherDisplay.Core
                                 Name = name,
                                 Description = desc
                             };
+                            try { cand.LinkSpeedBps = ni.Speed; }
+                            catch { cand.LinkSpeedBps = -1; }
 
                             var ipProps = ni.GetIPProperties();
                             if (ipProps != null)
@@ -180,6 +182,7 @@ namespace TetherDisplay.Core
                     status.IsStaticIp = selected.IsStaticIp;
                     status.HasDefaultGateway = selected.HasDefaultGateway;
                     status.InterfaceMetric = selected.InterfaceMetric;
+                    status.LinkSpeedBps = selected.LinkSpeedBps;
                 }
             }
             catch (Exception ex)

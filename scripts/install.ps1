@@ -24,6 +24,7 @@ param(
     [switch]$RestoreTaskbar,
     [switch]$UseDhcp,
     [switch]$SwitchUsbToDhcp,
+    [switch]$ResetUsbLink,
     [switch]$LegacyUnencrypted,
     [switch]$RevertAll,
     [guid]$LegacyPowerScheme,
@@ -478,14 +479,18 @@ function Select-TargetUsbAdapter($preferredName, $allowPrompt) {
     return $null
 }
 
+function Test-UsableUsbIPv4Address($address) {
+    return ($address.AddressState -eq "Preferred" -and $address.IPAddress -and
+        $address.IPAddress -notlike "169.254.*" -and $address.IPAddress -notlike "127.*" -and
+        $address.IPAddress -ne "0.0.0.0")
+}
+
 function Wait-UsbDhcpLease([int]$interfaceIndex, [int]$timeoutSeconds = 5) {
     for ($attempt = 0; $attempt -le $timeoutSeconds; $attempt++) {
         try {
             $lease = Get-NetIPAddress -InterfaceIndex $interfaceIndex -AddressFamily IPv4 -ErrorAction Stop |
                 Where-Object {
-                    $_.PrefixOrigin -eq "Dhcp" -and $_.AddressState -eq "Preferred" -and
-                    $_.IPAddress -and $_.IPAddress -notlike "169.254.*" -and
-                    $_.IPAddress -notlike "127.*" -and $_.IPAddress -ne "0.0.0.0"
+                    $_.PrefixOrigin -eq "Dhcp" -and (Test-UsableUsbIPv4Address $_)
                 } | Select-Object -First 1
             if ($lease) { return $lease.IPAddress }
         } catch {
@@ -539,6 +544,51 @@ function Invoke-UsbDhcpSwitch([string]$adapterName, $backup) {
     return $exitCode
 }
 
+function Wait-UsbLinkReady([string]$adapterName) {
+    $adapterPattern = [WildcardPattern]::Escape($adapterName)
+    for ($attempt = 0; $attempt -le 6; $attempt++) {
+        try {
+            $adapter = Get-NetAdapter -Name $adapterPattern -ErrorAction Stop |
+                Where-Object { $_.Name -eq $adapterName } | Select-Object -First 1
+            [uint64]$speedBps = 0
+            # Speed is raw bps; LinkSpeed is a formatted, localized display value.
+            if ($adapter.Status -eq "Up" -and [uint64]::TryParse([string]$adapter.Speed, [ref]$speedBps) -and $speedBps -gt 0) {
+                $address = Get-NetIPAddress -InterfaceIndex $adapter.InterfaceIndex -AddressFamily IPv4 -ErrorAction Stop |
+                    Where-Object { Test-UsableUsbIPv4Address $_ } | Select-Object -First 1
+                if ($address) { return $true }
+            }
+        } catch {
+            if ($_.CategoryInfo.Category -ne "ObjectNotFound") { throw }
+        }
+        if ($attempt -lt 6) { Start-Sleep -Seconds 1 }
+    }
+    return $false
+}
+
+function Invoke-UsbLinkReset([string]$adapterName) {
+    $selectedAdapterNameForReport = ""
+    $exitCode = 1
+    try {
+        if ([string]::IsNullOrWhiteSpace($adapterName)) {
+            throw "Resetting the USB link requires the exact USB adapter name in -AdapterName."
+        }
+        $adapter = Select-TargetUsbAdapter $adapterName $false
+        $selectedAdapterNameForReport = $adapter.Name
+        Restart-NetAdapter -Name ([WildcardPattern]::Escape($adapter.Name)) -Confirm:$false -ErrorAction Stop
+
+        if (-not (Wait-UsbLinkReady $adapter.Name)) {
+            throw "The USB link did not recover. Turn USB tethering off and on on the phone, or unplug and reconnect the USB cable."
+        }
+        Add-StepResult $completedSteps "NetworkAdapter" "The USB link on '$($adapter.Name)' is up with a usable IPv4 address."
+        $exitCode = 0
+    } catch {
+        Add-StepResult $failedSteps "NetworkAdapter" $_.Exception.Message
+        Write-Warning $_.Exception.Message
+    }
+    Save-RunReport "UsbReset" | Out-Null
+    return $exitCode
+}
+
 $usbSubgroup = "2a737441-1930-4402-8d77-b2bebba308a3"
 $usbSuspend = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
 
@@ -575,11 +625,16 @@ function Set-UsbSelectiveSuspend($scheme, $ac, $dc) {
     }
 }
 
-# === HKCU-only rollback (no UAC needed) ===
+if ($ResetUsbLink -and ($RestoreTaskbar -or $ApplyUserPrefs -or $RevertAll -or $UseDhcp -or $SwitchUsbToDhcp)) {
+    Write-Error "-ResetUsbLink cannot be combined with DHCP, revert or user-preference switches."
+    exit 1
+}
 if ($SwitchUsbToDhcp -and ($RestoreTaskbar -or $ApplyUserPrefs -or $RevertAll -or $UseDhcp)) {
     Write-Error "-SwitchUsbToDhcp cannot be combined with install, revert or user-preference switches."
     exit 1
 }
+
+# === HKCU-only rollback (no UAC needed) ===
 if ($RestoreTaskbar -or $ApplyUserPrefs) {
     try {
         if ($RestoreTaskbar) { Write-Host (Restore-UserHkcuFromBackup $UserBackupPath) } else { Set-UserDisplayPrefs $UserBackupPath }
@@ -605,6 +660,7 @@ if (-not (Test-IsAdmin)) {
     if ($SkipAmoledProtection) { $argParts += "-SkipAmoledProtection" }
     if ($UseDhcp)              { $argParts += "-UseDhcp" }
     if ($SwitchUsbToDhcp)      { $argParts += "-SwitchUsbToDhcp" }
+    if ($ResetUsbLink)         { $argParts += "-ResetUsbLink" }
     if ($LegacyUnencrypted)    { $argParts += "-LegacyUnencrypted" }
     if ($RevertAll)            { $argParts += "-RevertAll" }
     if ($NoPause)              { $argParts += "-NoPause" }
@@ -620,7 +676,7 @@ if (-not (Test-IsAdmin)) {
         exit 1223
     }
     try {
-        if ($proc.ExitCode -eq 0 -and -not ($SkipUserPrefs -or $SwitchUsbToDhcp)) {
+        if ($proc.ExitCode -eq 0 -and -not ($SkipUserPrefs -or $SwitchUsbToDhcp -or $ResetUsbLink)) {
             if ($RevertAll) {
                 Restore-UserHkcuFromBackup $UserBackupPath | Out-Null
             } elseif (-not $SkipAmoledProtection) {
@@ -665,7 +721,7 @@ $operationLock = $null
 try {
     $operationLock = [System.IO.File]::Open((Join-Path $machineStateDir "install.lock"),
         [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-    $existingBackup = Read-MachineBackup
+    if (-not $ResetUsbLink) { $existingBackup = Read-MachineBackup }
 } catch {
     if ($operationLock) { $operationLock.Dispose() }
     Write-Error "Cannot safely begin a machine settings operation: $($_.Exception.Message)"
@@ -673,6 +729,10 @@ try {
 }
 
 try {
+
+if ($ResetUsbLink) {
+    exit (Invoke-UsbLinkReset $AdapterName)
+}
 
 if ($SwitchUsbToDhcp) {
     if (-not $existingBackup) { $existingBackup = New-MachineBackup }
