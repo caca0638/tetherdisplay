@@ -11,7 +11,9 @@ $connect = Join-Path $root "scripts\connect.ps1"
 $names = @("Test-RecordedAdapter", "Get-AdapterIPv4", "Get-AdapterDefaultRoutes",
     "Restore-AdapterSnapshot", "Get-UsbSelectiveSuspendIndices",
     "Resolve-TargetAdbDevice", "Get-CenterFromBounds", "Find-HostCardPoint", "Find-AppProfilePoint",
-    "Save-ApolloOriginals", "Write-AtomicTextFile", "Write-JsonFile")
+    "Save-ApolloOriginals", "Write-AtomicTextFile", "Write-JsonFile", "New-MachineBackup",
+    "Select-TargetUsbAdapter", "Save-UsbAdapterBackup", "Wait-UsbDhcpLease", "Invoke-UsbDhcpSwitch",
+    "Add-StepResult", "Save-RunReport", "Set-TetherDisplayProfileCover")
 $definitions = foreach ($file in $install, $connect) {
     $parseErrors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$parseErrors)
@@ -38,6 +40,115 @@ $adapter = [PSCustomObject]@{ Name = "Renamed"; InterfaceGuid = "fixture-guid"; 
 $record = [PSCustomObject]@{ Name = "Original"; InterfaceGuid = "fixture-guid" }
 Assert-Behavior (Test-RecordedAdapter $adapter $record) "An adapter rename preserves GUID matching"
 Assert-Behavior (-not (Test-RecordedAdapter $adapter ([PSCustomObject]@{ Name = "Renamed"; InterfaceGuid = "other-guid" }))) "A matching name cannot override a different GUID"
+
+& {
+    function Get-CandidateUsbAdapters { $candidateAdapters }
+    $first = [Microsoft.Management.Infrastructure.CimInstance]::new("MSFT_NetAdapter", "root/StandardCimv2")
+    $second = [Microsoft.Management.Infrastructure.CimInstance]::new("MSFT_NetAdapter", "root/StandardCimv2")
+    try {
+        $first.CimInstanceProperties.Add([Microsoft.Management.Infrastructure.CimProperty]::Create(
+            "Name", "Ethernet 3", [Microsoft.Management.Infrastructure.CimType]::String, [Microsoft.Management.Infrastructure.CimFlags]::None))
+        $second.CimInstanceProperties.Add([Microsoft.Management.Infrastructure.CimProperty]::Create(
+            "Name", "Ethernet 4", [Microsoft.Management.Infrastructure.CimType]::String, [Microsoft.Management.Infrastructure.CimFlags]::None))
+        $candidateAdapters = @()
+        Assert-Behavior ($null -eq (Select-TargetUsbAdapter "" $false)) "No USB candidates returns no adapter"
+        $candidateAdapters = @($first)
+        Assert-Behavior ((Select-TargetUsbAdapter "" $false).Name -eq "Ethernet 3") "A single unwrapped CimInstance is selected without a prompt"
+        $candidateAdapters = @($first, $second)
+        $rejected = $false
+        try { Select-TargetUsbAdapter "" $false | Out-Null } catch { $rejected = $_.Exception.Message -match "Multiple USB adapters" }
+        Assert-Behavior $rejected "Two USB candidates require an explicit adapter"
+        Assert-Behavior ((Select-TargetUsbAdapter "Ethernet 4" $false).Name -eq "Ethernet 4") "An explicit name selects one of two USB candidates"
+    } finally {
+        $first.Dispose()
+        $second.Dispose()
+    }
+}
+
+& {
+    $fixtureDir = Join-Path ([IO.Path]::GetTempPath()) ("tetherdisplay-dhcp-" + [guid]::NewGuid())
+    [void][IO.Directory]::CreateDirectory($fixtureDir)
+    $machineBackup = Join-Path $fixtureDir "install-backup.json"
+    $reportFile = Join-Path $fixtureDir "last-run-report.json"
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $RunId = [guid]::NewGuid().ToString("N")
+    $usbAdapter = [PSCustomObject]@{ Name = "Ethernet 3"; InterfaceGuid = "fixture-usb"; InterfaceIndex = 9 }
+    $networkChanges = New-Object 'System.Collections.Generic.List[string]'
+    $restartedAdapters = New-Object 'System.Collections.Generic.List[string]'
+    function Get-CandidateUsbAdapters { $usbAdapter }
+    function Get-AdapterSnapshot($adapter) {
+        [PSCustomObject]@{
+            Name = $adapter.Name; InterfaceGuid = $adapter.InterfaceGuid; OriginalDhcp = "Disabled"
+            OriginalAutoMetricV6 = "Enabled"; OriginalNetworkCategory = "Public"; DhcpChanged = $false
+        }
+    }
+    function Set-NetIPInterface {
+        [CmdletBinding()] param($InterfaceIndex, $AddressFamily, $Dhcp, $AutomaticMetric, $InterfaceMetric)
+        $networkChanges.Add("$InterfaceIndex/${AddressFamily}/$Dhcp/$AutomaticMetric/$InterfaceMetric")
+    }
+    function Set-NetConnectionProfile {
+        [CmdletBinding()] param($InterfaceIndex, $NetworkCategory)
+        $networkChanges.Add("$InterfaceIndex/$NetworkCategory")
+    }
+    function Restart-NetAdapter {
+        [CmdletBinding(SupportsShouldProcess)] param([string[]]$Name)
+        $restartedAdapters.AddRange($Name)
+    }
+    function Get-NetIPAddress {
+        [CmdletBinding()] param($InterfaceIndex, $AddressFamily)
+        if ($InterfaceIndex -ne 9 -or $AddressFamily -ne "IPv4") { throw "Unexpected lease lookup" }
+        [PSCustomObject]@{ IPAddress = "192.0.2.200"; PrefixOrigin = "Manual"; AddressState = "Preferred" }
+        $leaseIp = if ($restartedAdapters.Count -gt 0) { $case.IpAfterRestart } else { $case.Ip }
+        [PSCustomObject]@{ IPAddress = $leaseIp; PrefixOrigin = "Dhcp"; AddressState = "Preferred" }
+    }
+    function Start-Sleep { param($Seconds) }
+    try {
+        $backup = New-MachineBackup
+        foreach ($case in @(
+            @{ AdapterName = ""; Ip = "192.0.2.43"; ExitCode = 1; Status = "Failed"; Changes = 0 },
+            @{ AdapterName = "Wi-Fi"; Ip = "192.0.2.43"; ExitCode = 1; Status = "Failed"; Changes = 0 },
+            @{ AdapterName = "Ethernet 3"; Ip = "192.0.2.43"; ExitCode = 0; Status = "Succeeded"; Changes = 3 },
+            @{ AdapterName = "Ethernet 3"; Ip = "169.254.15.30"; IpAfterRestart = "192.0.2.43"; ExitCode = 0; Status = "Succeeded"; Changes = 3 },
+            @{ AdapterName = "Ethernet 3"; Ip = "169.254.15.30"; IpAfterRestart = "169.254.49.169"; ExitCode = 1; Status = "Failed"; Changes = 3 }
+        )) {
+            $completedSteps = New-Object System.Collections.ArrayList
+            $failedSteps = New-Object System.Collections.ArrayList
+            $skippedSteps = New-Object System.Collections.ArrayList
+            $networkChanges.Clear()
+            $restartedAdapters.Clear()
+            $exitCode = Invoke-UsbDhcpSwitch $case.AdapterName $backup
+            $report = Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json
+            Assert-Behavior ($exitCode -eq $case.ExitCode -and $report.Mode -eq "DhcpSwitch" -and
+                $report.RunId -eq $RunId -and $report.Status -eq $case.Status -and
+                $networkChanges.Count -eq $case.Changes) "DHCP switch report matches '$($case.AdapterName)' with initial lease $($case.Ip) and post-restart lease '$($case.IpAfterRestart)'"
+            if ($case.IpAfterRestart) {
+                Assert-Behavior ($restartedAdapters.Count -eq 1 -and $restartedAdapters[0] -eq $case.AdapterName) "APIPA restarts only the selected USB adapter once"
+            } else {
+                Assert-Behavior ($restartedAdapters.Count -eq 0) "DHCP switch skips restart when a usable lease arrives or no USB adapter is selected"
+            }
+            if ($case.Changes -eq 0) { continue }
+            $saved = Get-Content -LiteralPath $machineBackup -Raw | ConvertFrom-Json
+            Assert-Behavior ($report.SelectedAdapter -eq "Ethernet 3" -and
+                $networkChanges.Contains("9/IPv4/Enabled/Disabled/9999") -and
+                $networkChanges.Contains("9/IPv6//Disabled/9999") -and $networkChanges.Contains("9/Private") -and
+                $saved.Adapters.Count -eq 1 -and $saved.Adapters[0].OriginalDhcp -eq "Disabled" -and
+                $saved.Adapters[0].DhcpChanged) "DHCP switch targets one adapter and saves its original static configuration"
+            if ($exitCode -eq 0) {
+                Assert-Behavior ($report.FailedSteps.Count -eq 0) "A usable DHCP lease leaves no failed steps"
+            } else {
+                Assert-Behavior ($report.FailedSteps.Count -eq 1 -and $report.FailedSteps[0].Step -eq "NetworkAdapter" -and
+                    $report.FailedSteps[0].Detail -match "Turn USB tethering off and on" -and
+                    -not ($networkChanges | Where-Object { $_ -like "*/IPv4/Disabled/*" })) "Persistent APIPA after restart leaves DHCP enabled and instructs the user to toggle tethering"
+            }
+        }
+    } finally {
+        foreach ($fixture in $machineBackup, $reportFile) {
+            if ([IO.File]::Exists($fixture)) { [IO.File]::Delete($fixture) }
+        }
+        [IO.Directory]::Delete($fixtureDir)
+    }
+}
+
 if (-not $PowerShellOnly) {
     Assert-Behavior ([TetherDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.254.0", "192.0.3.6", 23)) "Subnet selection supports a /23 across different third octets"
     Assert-Behavior (-not [TetherDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.255.0", "192.0.2.130", 25)) "Subnet selection rejects addresses outside the phone's /25"
@@ -113,6 +224,18 @@ if (-not $PowerShellOnly) {
     $usb = New-Object TetherDisplay.Core.UsbNetworkStatus -Property @{
         Found = $true; IpAddress = "192.168.42.99"; IPv4Mask = "255.255.255.0"
         AdapterName = "Phone USB RNDIS"; LastError = "secret-net-err"; IsVpnActive = $true; ActiveVpnName = "CorpVPN"
+        InterfaceMetric = 9999
+    }
+    Assert-Behavior ([TetherDisplay.Core.ApolloController]::IsStep2Ready($usb, $false)) "Wizard step 2 accepts a usable USB address on a matching subnet"
+    Assert-Behavior (-not [TetherDisplay.Core.ApolloController]::IsStep2Ready($usb, $true)) "Wizard step 2 rejects a known subnet mismatch"
+    $usb.IsApipa = $true
+    Assert-Behavior (-not [TetherDisplay.Core.ApolloController]::IsStep2Ready($usb, $false)) "Wizard step 2 rejects APIPA"
+    $usb.IsApipa = $false
+
+    foreach ($boundary in "CLIENT DISCONNECTED", "Virtual Display removed successfully",
+        "Configuration UI available at https://localhost:47990", "Registered Apollo mDNS service") {
+        Assert-Behavior (-not [TetherDisplay.Core.ApolloController]::EvaluateSessionLogText("CLIENT CONNECTED`n$boundary")) "A $boundary entry invalidates an older session"
+        Assert-Behavior ([TetherDisplay.Core.ApolloController]::EvaluateSessionLogText("$boundary`nCLIENT CONNECTED")) "A connection after $boundary is active"
     }
     $android = New-Object TetherDisplay.Core.AndroidDeviceStatus -Property @{
         AdbFound = $true; Connected = $true; PhoneUsbIp = "192.168.42.129"
@@ -144,6 +267,7 @@ if (-not $PowerShellOnly) {
     Assert-Behavior ($report -match '(?m)^Display: .*Topology=Extend.*1920x1080.*PhysicalDisplays=2' -and
         $report -match '(?m)^USB: Found=True, MultipleAdapters=False' -and
         $report -match '(?m)^ADB: Found=True, Connected=True, SelectionRequired=False, DeviceCount=1') "Diagnostics include display, USB and ADB summaries"
+    Assert-Behavior ($report -match '(?m)^USB: [^\r\n]*, Metric=9999\r?$') "USB diagnostics end with the numeric interface metric"
     Assert-Behavior ($report -match '(?m)^ManifestPresent: True\r?$' -and
         $report -match '(?m)^LastInstallReport: Status=Partial, FailedSteps=ApolloDriver,NetworkAdapter\r?$') "Diagnostics retain manifest and named install-step results"
     $privateStep = "MySecretPC-RFCW999TEST"
@@ -238,6 +362,25 @@ $iconSizes = for ($index = 0; $index -lt $iconCount; $index++) {
     $width
 }
 Assert-Behavior (($iconSizes | Sort-Object -Unique) -join "," -eq "16,32,48,256") "The ICO includes PNG frames at 16, 32, 48 and 256 pixels"
+$coverPath = Join-Path $root "assets\TetherDisplay-cover.png"
+$coverBytes = [IO.File]::ReadAllBytes($coverPath)
+Assert-Behavior ($coverBytes.Length -ge 24 -and [BitConverter]::ToString($coverBytes, 0, 8) -eq "89-50-4E-47-0D-0A-1A-0A" -and
+    [Text.Encoding]::ASCII.GetString($coverBytes, 12, 4) -eq "IHDR") "The Artemis cover has a valid PNG header"
+$coverWidth = [BitConverter]::ToUInt32([byte[]]$coverBytes[19..16], 0)
+$coverHeight = [BitConverter]::ToUInt32([byte[]]$coverBytes[23..20], 0)
+Assert-Behavior ($coverWidth -eq 600 -and $coverHeight -eq 800) "The cover has a 600x800 portrait canvas"
+Assert-Behavior ($installerDefinition -match '(?m)^Source: "\.\.\\assets\\TetherDisplay-cover\.png"; DestDir: "\{app\}\\assets"') "The installer includes the Artemis cover"
+foreach ($case in @(
+    @{ Json = '{"name":"Legacy USB","uuid":"fixture-uuid"}'; Cover = $coverPath },
+    @{ Json = '{"name":"Legacy USB","uuid":"fixture-uuid","image-path":" " }'; Cover = $coverPath },
+    @{ Json = '{"name":"Legacy USB","uuid":"fixture-uuid","image-path":"desktop.png"}'; Cover = $coverPath },
+    @{ Json = '{"name":"Legacy USB","uuid":"fixture-uuid","image-path":"custom.png"}'; Cover = "custom.png" }
+)) {
+    $profile = $case.Json | ConvertFrom-Json
+    Set-TetherDisplayProfileCover $profile $coverPath
+    Assert-Behavior ($profile.'image-path' -eq $case.Cover -and
+        $profile.name -eq "Legacy USB" -and $profile.uuid -eq "fixture-uuid") "Apollo cover merge preserves identity and upgrades only the default artwork"
+}
 $apolloPin = Get-DependencyPin "Apollo"
 $artemisPin = Get-DependencyPin "Artemis"
 Assert-Behavior ($apolloPin -and $apolloPin.Url -like "https://*" -and $artemisPin -and $artemisPin.Url -like "https://*") "Shipped dependency-hashes.json pins Apollo and Artemis over HTTPS"
@@ -335,6 +478,14 @@ try {
     Assert-Behavior (-not $ok) "A report from another operation is rejected"
     [void][TetherDisplay.Core.ApolloController]::ReadLastReport($reportPath, $startUtc, 0, $true, "run-1", [ref]$ok)
     Assert-Behavior $ok "A matching structured report authorizes the user phase"
+    [IO.File]::WriteAllText($reportPath, '{"RunId":"dhcp-run","Mode":"DhcpSwitch","Status":"Succeeded","SelectedAdapter":"Ethernet 3","FailedSteps":[]}')
+    [void][TetherDisplay.Core.ApolloController]::ReadLastReportForMode($reportPath, $startUtc, 0, "DhcpSwitch", "Switch to DHCP", "dhcp-run", [ref]$ok)
+    Assert-Behavior $ok "A successful DHCP switch report must match the mode and run ID"
+    [void][TetherDisplay.Core.ApolloController]::ReadLastReportForMode($reportPath, $startUtc, 0, "Install", "Install", "dhcp-run", [ref]$ok)
+    Assert-Behavior (-not $ok) "A DHCP switch report cannot authorize a full install"
+    [IO.File]::WriteAllText($reportPath, '{"RunId":"dhcp-run","Mode":"DhcpSwitch","Status":"Failed","FailedSteps":[{"Step":"NetworkAdapter","Detail":"Turn USB tethering off and on."}]}')
+    [void][TetherDisplay.Core.ApolloController]::ReadLastReportForMode($reportPath, $startUtc, 1, "DhcpSwitch", "Switch to DHCP", "dhcp-run", [ref]$ok)
+    Assert-Behavior (-not $ok) "A DHCP switch without a lease is reported as unsuccessful"
 } finally {
     if ([IO.File]::Exists($reportPath)) { [IO.File]::Delete($reportPath) }
 }

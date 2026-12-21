@@ -460,6 +460,13 @@ namespace TetherDisplay.Core
             }
         }
 
+        public static bool CanAttemptExtend(DisplayInfo beforePrimary, DisplayInfo beforeApollo, List<CcdPathSummary> beforeCcd)
+        {
+            bool hasPhysical = beforePrimary != null || (beforeCcd != null && beforeCcd.Any(p => p != null && !p.IsApolloTarget));
+            bool hasApollo = beforeApollo != null || (beforeCcd != null && beforeCcd.Any(p => p != null && p.IsApolloTarget));
+            return hasPhysical && hasApollo;
+        }
+
         public static ActionResult TryExtendApolloDisplay(out DisplayLayoutSnapshot previousSnapshot)
         {
             previousSnapshot = null;
@@ -468,7 +475,10 @@ namespace TetherDisplay.Core
             List<DisplayInfo> beforeOtherPhys;
             ClassifyDisplays(beforeDisplays, out beforePrimary, out beforeApollo, out beforeOtherPhys);
 
-            if (beforePrimary == null || beforeApollo == null)
+            List<CcdPathSummary> beforeCcd;
+            bool beforeCcdQueryOk = TryGetActiveCcdPaths(out beforeCcd);
+
+            if (!CanAttemptExtend(beforePrimary, beforeApollo, beforeCcdQueryOk ? beforeCcd : null))
             {
                 return new ActionResult
                 {
@@ -480,8 +490,7 @@ namespace TetherDisplay.Core
             }
 
             DisplayTopology beforeTopology = GetCurrentTopology();
-            List<CcdPathSummary> beforeCcd;
-            bool beforeCcdOk = TryGetActiveCcdPaths(out beforeCcd) && HasIndependentApolloCcdSource(beforeCcd);
+            bool beforeCcdOk = beforeCcdQueryOk && HasIndependentApolloCcdSource(beforeCcd);
             if (IsApolloExtended(beforeTopology, beforePrimary, beforeApollo) &&
                 IsApolloIndependentOfAllPhysical(beforeDisplays) &&
                 beforeCcdOk)
@@ -528,20 +537,30 @@ namespace TetherDisplay.Core
                 };
             }
 
-            // Re-query Windows to confirm Apollo is actually extended AND all physical displays were preserved.
-            System.Threading.Thread.Sleep(450);
-            List<DisplayInfo> afterDisplays = GetActiveDisplays();
-            DisplayInfo afterPrimary, afterApollo;
-            List<DisplayInfo> afterOtherPhys;
-            ClassifyDisplays(afterDisplays, out afterPrimary, out afterApollo, out afterOtherPhys);
-            DisplayTopology afterTopology = GetCurrentTopology();
-            List<CcdPathSummary> afterCcd;
-            bool afterCcdOk = TryGetActiveCcdPaths(out afterCcd) && HasIndependentApolloCcdSource(afterCcd);
+            // Re-query Windows (with brief polling) to confirm Apollo is actually extended AND all physical displays were preserved.
+            bool verified = false;
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                System.Threading.Thread.Sleep(350);
+                List<DisplayInfo> afterDisplays = GetActiveDisplays();
+                DisplayInfo afterPrimary, afterApollo;
+                List<DisplayInfo> afterOtherPhys;
+                ClassifyDisplays(afterDisplays, out afterPrimary, out afterApollo, out afterOtherPhys);
+                DisplayTopology afterTopology = GetCurrentTopology();
+                List<CcdPathSummary> afterCcd;
+                bool afterCcdOk = TryGetActiveCcdPaths(out afterCcd) && HasIndependentApolloCcdSource(afterCcd);
 
-            if (!IsApolloExtended(afterTopology, afterPrimary, afterApollo) ||
-                !IsApolloIndependentOfAllPhysical(afterDisplays) ||
-                !afterCcdOk ||
-                !PreservesPhysicalDisplays(beforeDisplays, afterDisplays))
+                if (IsApolloExtended(afterTopology, afterPrimary, afterApollo) &&
+                    IsApolloIndependentOfAllPhysical(afterDisplays) &&
+                    afterCcdOk &&
+                    PreservesPhysicalDisplays(beforeDisplays, afterDisplays))
+                {
+                    verified = true;
+                    break;
+                }
+            }
+
+            if (!verified)
             {
                 ActionResult revert = RestoreDisplaySnapshot(snap);
                 return new ActionResult

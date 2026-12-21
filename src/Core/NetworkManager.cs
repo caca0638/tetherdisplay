@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace TetherDisplay.Core
 {
@@ -47,6 +48,26 @@ namespace TetherDisplay.Core
                 }
             }
             return true;
+        }
+
+        // Returns >0 for explicit metric, 0 for automatic metric, or null if the registry key could not be read.
+        public static int? ReadIpv4InterfaceMetric(string interfaceGuid)
+        {
+            if (string.IsNullOrWhiteSpace(interfaceGuid)) return null;
+            try
+            {
+                string keyPath = @"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\" + interfaceGuid.Trim();
+                using (var key = Registry.LocalMachine.OpenSubKey(keyPath, false))
+                {
+                    if (key == null) return null;
+                    object raw = key.GetValue("InterfaceMetric");
+                    if (raw == null) return 0;
+                    int metric;
+                    if (int.TryParse(raw.ToString(), out metric) && metric >= 0) return metric;
+                }
+            }
+            catch { }
+            return null;
         }
 
         public static UsbNetworkStatus Inspect(string phoneIp, int? phonePrefix)
@@ -95,6 +116,7 @@ namespace TetherDisplay.Core
                                 cand.HasDefaultGateway = ipProps.GatewayAddresses != null &&
                                                          ipProps.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork &&
                                                                                            !g.Address.ToString().Equals("0.0.0.0"));
+                                cand.InterfaceMetric = ReadIpv4InterfaceMetric(ni.Id);
 
                                 if (ipProps.UnicastAddresses != null)
                                 {
@@ -157,6 +179,7 @@ namespace TetherDisplay.Core
                     status.IsApipa = selected.IsApipa;
                     status.IsStaticIp = selected.IsStaticIp;
                     status.HasDefaultGateway = selected.HasDefaultGateway;
+                    status.InterfaceMetric = selected.InterfaceMetric;
                 }
             }
             catch (Exception ex)

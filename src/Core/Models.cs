@@ -36,6 +36,7 @@ namespace TetherDisplay.Core
         public bool IsApipa { get; set; }
         public bool IsStaticIp { get; set; }
         public bool HasDefaultGateway { get; set; }
+        public int? InterfaceMetric { get; set; }
         public string SubnetPrefix
         {
             get
@@ -60,6 +61,7 @@ namespace TetherDisplay.Core
         public bool IsApipa { get; set; }
         public bool IsStaticIp { get; set; }
         public bool HasDefaultGateway { get; set; }
+        public int? InterfaceMetric { get; set; }
         public bool IsVpnActive { get; set; }
         public string ActiveVpnName { get; set; }
         public bool IsWifiConnected { get; set; }

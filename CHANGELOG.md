@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.3.2
+
+- Fixed single-adapter discovery on Windows PowerShell 5.1.
+- Added a network-only DHCP switch that saves the original adapter settings and checks for a usable lease.
+- If DHCP does not provide a usable lease, the switch restarts only the selected USB adapter once before asking the user to toggle USB tethering.
+- Stopped the setup wizard from offering an unreachable USB address when a subnet mismatch is known. Added the USB interface metric to the status and diagnostics.
+- Added a distinct TetherDisplay cover for Artemis while preserving existing profile names, UUIDs and custom artwork.
+- Removed force-stopping Artemis from the PowerShell connection flow and added Apollo startup markers to session-status checks.
+- Added regression coverage for DHCP reporting, wizard readiness, session log rotation and the cover merge.
+
 ## v3.3.1
 
 - Added a shared multi-resolution icon for the Windows application and installer.

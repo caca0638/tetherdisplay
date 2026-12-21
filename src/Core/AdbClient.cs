@@ -348,14 +348,16 @@ namespace TetherDisplay.Core
             if (string.IsNullOrWhiteSpace(serial))
                 return new ActionResult { Success = false, Message = "No target Android device selected." };
 
-            var res = RunForDevice(adb, serial, "shell am force-stop com.limelight.noir", 5000);
-            if (!res.Success)
-                return new ActionResult { Success = false, Message = "Disconnect failed: " + res.ErrorSummary };
+            // Send HOME instead of force-stop to avoid abrupt UDP teardown crashes on Apollo 0.4.6.
+            // Note: Android Home can place Artemis into PiP rather than stopping the stream; MainWindow verifies display removal.
+            var homeRes = RunForDevice(adb, serial, "shell input keyevent 3", 5000);
+            if (!homeRes.Success)
+                return new ActionResult { Success = false, Message = "Disconnect failed: " + homeRes.ErrorSummary };
 
             return new ActionResult
             {
                 Success = true,
-                Message = "Artemis stopped on " + serial + " — waiting for Apollo virtual display removal..."
+                Message = "Sent Home on " + serial + " — verifying whether the virtual display closes (if still active, tap Quit App in Artemis)."
             };
         }
 
@@ -534,9 +536,7 @@ namespace TetherDisplay.Core
             if (skipIpEntry)
             {
                 if (logCallback != null) logCallback("Fast Connect (" + usbIp + " -> " + expectedHostName + ")...");
-                RunForDevice(adb, serial, "shell am force-stop com.limelight.noir", 4000);
-                Thread.Sleep(350);
-                var openPc = RunForDevice(adb, serial, "shell am start -n com.limelight.noir/com.limelight.PcView", 5000);
+                var openPc = RunForDevice(adb, serial, "shell am start -f 0x14000000 -n com.limelight.noir/com.limelight.PcView", 5000);
                 if (!openPc.Success) return new ActionResult { Success = false, Message = openPc.ErrorSummary };
                 Thread.Sleep(1500);
 
@@ -569,10 +569,8 @@ namespace TetherDisplay.Core
                 if (logCallback != null) logCallback("Host offline/changed — syncing IP (" + usbIp + ")...");
             }
 
-            // Full IP sync path via AddComputerManually
-            RunForDevice(adb, serial, "shell am force-stop com.limelight.noir", 4000);
-            Thread.Sleep(350);
-            var addIntent = RunForDevice(adb, serial, "shell am start -n com.limelight.noir/com.limelight.preferences.AddComputerManually", 5000);
+            // Full IP sync path via AddComputerManually (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP avoids force-stop)
+            var addIntent = RunForDevice(adb, serial, "shell am start -f 0x14000000 -n com.limelight.noir/com.limelight.preferences.AddComputerManually", 5000);
             if (!addIntent.Success) return new ActionResult { Success = false, Message = addIntent.ErrorSummary };
             Thread.Sleep(900);
 

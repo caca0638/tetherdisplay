@@ -347,16 +347,19 @@ public static class AudDisplayCheck {
     $logPath = "C:\Program Files\Apollo\config\sunshine.log"
     if (Test-Path $logPath) {
         try {
-            $fs = [System.IO.File]::Open($logPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+            $fs = [System.IO.File]::Open($logPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
             $sr = New-Object System.IO.StreamReader($fs)
             if ($fs.Length -gt 65536) { $fs.Seek(-65536, [System.IO.SeekOrigin]::End) | Out-Null }
             $tail = $sr.ReadToEnd()
             $sr.Close()
             $fs.Close()
             $idxConn = $tail.LastIndexOf("CLIENT CONNECTED", [System.StringComparison]::OrdinalIgnoreCase)
-            $idxDisc = $tail.LastIndexOf("CLIENT DISCONNECTED", [System.StringComparison]::OrdinalIgnoreCase)
-            $idxTerm = $tail.LastIndexOf("Terminating", [System.StringComparison]::OrdinalIgnoreCase)
-            $lastEnd = [Math]::Max($idxDisc, $idxTerm)
+            $lastEnd = -1
+            foreach ($marker in "CLIENT DISCONNECTED", "Virtual Display removed successfully",
+                "Configuration UI available at", "Registered Apollo mDNS service", "Terminating") {
+                $lastEnd = [Math]::Max($lastEnd, $tail.LastIndexOf($marker, [System.StringComparison]::OrdinalIgnoreCase))
+            }
             if ($idxConn -ge 0 -and $idxConn -gt $lastEnd) { $logActive = $true }
         } catch { Write-Verbose "Could not read the Apollo log: $($_.Exception.Message)" }
     }
@@ -635,13 +638,7 @@ function Connect-Once {
     $skipIpSync = ($cfg.LastSyncedTarget -ceq $syncTarget)
     if (-not $skipIpSync) {
         Write-Host "[1/3] Syncing wired USB IP ($usbIp) to Artemis ($targetSerial)..." -ForegroundColor Cyan
-        $rStop = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell am force-stop com.limelight.noir" -TimeoutMs 6000
-        if (-not $rStop.Success) {
-            Write-Host "[ERR] Failed to stop Artemis: $($rStop.ErrorSummary)" -ForegroundColor Red
-            return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $usbIp; Reason = $rStop.ErrorSummary }
-        }
-        Start-Sleep -Milliseconds 400
-        $rAdd = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell am start -n com.limelight.noir/com.limelight.preferences.AddComputerManually" -TimeoutMs 6000
+        $rAdd = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell am start -f 0x14000000 -n com.limelight.noir/com.limelight.preferences.AddComputerManually" -TimeoutMs 6000
         if (-not $rAdd.Success) {
             Write-Host "[ERR] Could not launch Artemis AddComputerManually: $($rAdd.ErrorSummary)" -ForegroundColor Red
             return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $usbIp; Reason = $rAdd.ErrorSummary }
@@ -669,7 +666,7 @@ function Connect-Once {
         }
     } else {
         Write-Host "[1/3] USB IP ($usbIp) already verified; opening Artemis PcView..." -ForegroundColor Cyan
-        $rPc = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell am start -n com.limelight.noir/com.limelight.PcView" -TimeoutMs 6000
+        $rPc = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell am start -f 0x14000000 -n com.limelight.noir/com.limelight.PcView" -TimeoutMs 6000
         if (-not $rPc.Success) {
             Write-Host "[ERR] Could not launch Artemis PcView: $($rPc.ErrorSummary)" -ForegroundColor Red
             return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $usbIp; Reason = $rPc.ErrorSummary }
@@ -682,7 +679,10 @@ function Connect-Once {
     $dPc = Get-UiXml $adb $targetSerial "aud_pc.xml"
     $hostMatch = Find-HostCardPoint -Doc $dPc -ExpectedHostName $apollo.HostName
     if (-not $hostMatch.Point -and -not $hostMatch.IsAmbiguous) {
-        Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell am start -n com.limelight.noir/com.limelight.PcView" -TimeoutMs 6000 | Out-Null
+        $rPc = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell am start -f 0x14000000 -n com.limelight.noir/com.limelight.PcView" -TimeoutMs 6000
+        if (-not $rPc.Success) {
+            return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $usbIp; Reason = $rPc.ErrorSummary }
+        }
         Start-Sleep -Seconds 2
         $dPc = Get-UiXml $adb $targetSerial "aud_pc2.xml"
         $hostMatch = Find-HostCardPoint -Doc $dPc -ExpectedHostName $apollo.HostName

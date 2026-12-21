@@ -41,13 +41,14 @@ jobs:
           }
           Write-Host "[OK] No external URL or HTTP API patterns matched in src/"
 
-      - name: Check the application icon asset
+      - name: Check the application icon and Artemis cover
         shell: pwsh
         run: |
-          $icon = "assets/TetherDisplay.ico"
-          if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { throw "Missing $icon" }
-          git ls-files --error-unmatch -- $icon
-          if ($LASTEXITCODE -ne 0) { throw "$icon must be tracked" }
+          foreach ($asset in "assets/TetherDisplay.ico", "assets/TetherDisplay-cover.png") {
+            if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing $asset" }
+            git ls-files --error-unmatch -- $asset
+            if ($LASTEXITCODE -ne 0) { throw "$asset must be tracked" }
+          }
 
       - name: Ensure Inno Setup is available
         shell: pwsh
@@ -87,10 +88,14 @@ jobs:
           $installScript = Join-Path $cleanDir "scripts\install.ps1"
           if (-not (Test-Path $exePath)) { throw "Missing EXE in extracted ZIP" }
           if (-not (Test-Path $installScript)) { throw "Missing scripts\install.ps1 in extracted ZIP" }
-          foreach ($file in @("dependency-hashes.json", "scripts\connect.ps1", "scripts\dependencies.ps1")) {
+          foreach ($file in @("dependency-hashes.json", "scripts\connect.ps1", "scripts\dependencies.ps1", "assets\TetherDisplay-cover.png")) {
             if (-not (Test-Path -LiteralPath (Join-Path $cleanDir $file) -PathType Leaf)) {
               throw "Missing $file in extracted ZIP"
             }
+          }
+          $cover = "assets\TetherDisplay-cover.png"
+          if ((Get-FileHash -LiteralPath (Join-Path $cleanDir $cover)).Hash -ne (Get-FileHash -LiteralPath $cover).Hash) {
+            throw "The extracted Artemis cover differs from the source asset"
           }
           $hashes = @{}
           foreach ($line in Get-Content -LiteralPath ".\dist\SHA256SUMS.txt") {
@@ -125,11 +130,11 @@ jobs:
         shell: powershell
         run: .\tests\verify-behavior.ps1 -ExePath .\TetherDisplay.exe
 
-      - name: Ensure the build left the icon unchanged
+      - name: Ensure the build left the artwork unchanged
         shell: pwsh
         run: |
-          git diff --exit-code HEAD -- assets/TetherDisplay.ico
-          if ($LASTEXITCODE -ne 0) { throw "The build modified assets/TetherDisplay.ico" }
+          git diff --exit-code HEAD -- assets/TetherDisplay.ico assets/TetherDisplay-cover.png
+          if ($LASTEXITCODE -ne 0) { throw "The build modified checked-in artwork" }
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

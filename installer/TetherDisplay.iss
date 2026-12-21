@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "3.3.1"
+  #define AppVersion "3.3.2"
 #endif
 
 [Setup]
@@ -35,6 +35,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\scripts\install.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\connect.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\dependencies.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\assets\TetherDisplay-cover.png"; DestDir: "{app}\assets"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\TetherDisplay"; Filename: "{app}\TetherDisplay.exe"; WorkingDir: "{app}"

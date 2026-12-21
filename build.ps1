@@ -18,6 +18,7 @@ $wpfDir  = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
 $outExe  = Join-Path $rootDir "TetherDisplay.exe"
 $distDir = Join-Path $rootDir "dist"
 $iconPath = Join-Path $rootDir "assets\TetherDisplay.ico"
+$coverPath = Join-Path $rootDir "assets\TetherDisplay-cover.png"
 
 function Find-InnoSetupCompiler {
     $command = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -42,6 +43,9 @@ if (-not (Test-Path $csc)) {
 }
 if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
     throw "Application icon not found at $iconPath"
+}
+if (($Package -or $Installer) -and -not (Test-Path -LiteralPath $coverPath -PathType Leaf)) {
+    throw "Artemis cover not found at $coverPath"
 }
 
 $sources = @(
@@ -123,6 +127,9 @@ if ($Package) {
         if (-not (Test-Path $srcFile)) { throw "Required script file missing: scripts\$sf" }
         Copy-Item $srcFile -Destination (Join-Path $stageDir "scripts") -Force
     }
+    $stageAssets = Join-Path $stageDir "assets"
+    [void][IO.Directory]::CreateDirectory($stageAssets)
+    Copy-Item -LiteralPath $coverPath -Destination $stageAssets
 
     Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -Force
     $stage = Get-Item -LiteralPath $stageDir

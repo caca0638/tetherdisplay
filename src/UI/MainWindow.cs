@@ -68,6 +68,7 @@ namespace TetherDisplay.UI
         private TextBlock _wizardStepText;
         private StackPanel _wizardActions;
         private Button _wizRepairBtn;
+        private Button _wizDhcpBtn;
         private Button _wizCopyIpBtn;
         private Button _wizPinBtn;
         private Button _wizExtendBtn;
@@ -326,6 +327,7 @@ namespace TetherDisplay.UI
             _wizardPillTexts[2].Text = "3 " + Strings.T("wiz_p3");
             _wizardPillTexts[3].Text = "4 " + Strings.T("wiz_p4");
             _wizRepairBtn.Content = Strings.T("wiz_step1_btn");
+            _wizDhcpBtn.Content = Strings.T("btn_switch_dhcp");
             _wizCopyIpBtn.Content = Strings.T("wiz_copy_ip_btn");
             _wizPinBtn.Content = Strings.T("wiz_pin_btn");
             _wizExtendBtn.Content = Strings.T("wiz_extend_btn");
@@ -579,6 +581,10 @@ namespace TetherDisplay.UI
             _wizRepairBtn.Margin = new Thickness(0, 0, 6, 0);
             _wizRepairBtn.Click += async (s, e) => await RunInstallOrRevertAsync(false);
 
+            _wizDhcpBtn = CreateSmallButton("Switch to DHCP", AccentAmber, BrushOf("#111827"));
+            _wizDhcpBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizDhcpBtn.Click += async (s, e) => await OnSwitchUsbToDhcpClickedAsync();
+
             _wizCopyIpBtn = CreateSmallButton("Copy IP", AccentBlue, Brushes.White);
             _wizCopyIpBtn.Margin = new Thickness(0, 0, 6, 0);
             _wizCopyIpBtn.Click += (s, e) => CopyCurrentUsbIp();
@@ -595,6 +601,7 @@ namespace TetherDisplay.UI
             _wizScaleBtn.Click += (s, e) => ApolloController.OpenWindowsDisplaySettings();
 
             _wizardActions.Children.Add(_wizRepairBtn);
+            _wizardActions.Children.Add(_wizDhcpBtn);
             _wizardActions.Children.Add(_wizCopyIpBtn);
             _wizardActions.Children.Add(_wizPinBtn);
             _wizardActions.Children.Add(_wizExtendBtn);
@@ -1162,8 +1169,12 @@ namespace TetherDisplay.UI
                 _cardUsbMain.Text = s.UsbNetwork.IpAddress;
                 _cardUsbMain.Foreground = s.IsSubnetMismatch ? AccentAmber : TextPrimary;
                 string mode = s.UsbNetwork.IsStaticIp ? Strings.T("val_static") : Strings.T("val_dhcp");
-                string gwNote = s.UsbNetwork.HasDefaultGateway ? Strings.T("val_has_gw") : Strings.T("val_no_gw");
-                _cardUsbSub.Text = mode + " · " + gwNote;
+                string routeNote = s.UsbNetwork.InterfaceMetric.HasValue
+                    ? (s.UsbNetwork.InterfaceMetric.Value > 0
+                        ? Strings.F("val_metric_fmt", s.UsbNetwork.InterfaceMetric.Value)
+                        : Strings.T("val_metric_auto"))
+                    : (s.UsbNetwork.HasDefaultGateway ? Strings.T("val_has_gw") : Strings.T("val_no_gw"));
+                _cardUsbSub.Text = mode + " · " + routeNote;
             }
             else if (s.UsbNetwork.MultipleAdaptersDetected)
             {
@@ -1276,7 +1287,20 @@ namespace TetherDisplay.UI
             }
             else if (adbOn && s.IsSubnetMismatch)
             {
-                ShowAlert(Strings.F("alert_subnet_fmt", s.Android.PhoneUsbIp, s.UsbNetwork.IpAddress), Strings.T("alert_hide_btn"), HideAlert);
+                if (s.UsbNetwork != null && s.UsbNetwork.IsStaticIp)
+                {
+                    ShowAlert(
+                        Strings.F("alert_subnet_static_fmt", s.Android.PhoneUsbIp, s.UsbNetwork.IpAddress),
+                        Strings.T("btn_switch_dhcp"),
+                        async () => await OnSwitchUsbToDhcpClickedAsync());
+                }
+                else
+                {
+                    ShowAlert(
+                        Strings.F("alert_subnet_fmt", s.Android.PhoneUsbIp, s.UsbNetwork.IpAddress),
+                        Strings.T("alert_hide_btn"),
+                        HideAlert);
+                }
             }
             else if (staleVda)
             {
@@ -1307,8 +1331,7 @@ namespace TetherDisplay.UI
         {
             if (s == null) return;
             bool step1Ok = ApolloController.IsStep1Ready(s.Apollo);
-            bool step2Ok = s.UsbNetwork != null && s.UsbNetwork.Found && !s.UsbNetwork.IsApipa &&
-                           !s.UsbNetwork.MultipleAdaptersDetected && !string.IsNullOrEmpty(s.UsbNetwork.IpAddress);
+            bool step2Ok = ApolloController.IsStep2Ready(s.UsbNetwork, s.IsSubnetMismatch);
             bool step3Ok = s.IsAndroidSessionActive;
             var allPhysDisplays = new System.Collections.Generic.List<DisplayInfo>();
             if (s.PrimaryDisplay != null) allPhysDisplays.Add(s.PrimaryDisplay);
@@ -1344,6 +1367,7 @@ namespace TetherDisplay.UI
             _wizardToggleBtn.Content = showBody ? Strings.T("wiz_toggle_hide") : Strings.T("wiz_toggle_show");
 
             _wizRepairBtn.Visibility = Visibility.Collapsed;
+            _wizDhcpBtn.Visibility = Visibility.Collapsed;
             _wizCopyIpBtn.Visibility = Visibility.Collapsed;
             _wizPinBtn.Visibility = Visibility.Collapsed;
             _wizExtendBtn.Visibility = Visibility.Collapsed;
@@ -1367,17 +1391,36 @@ namespace TetherDisplay.UI
             }
             else if (activeIdx == 1)
             {
-                _wizardStepText.Text = (s.UsbNetwork != null && s.UsbNetwork.MultipleAdaptersDetected)
-                    ? Strings.T("wiz_step2_multi")
-                    : Strings.T("wiz_step2_msg");
+                if (s.IsSubnetMismatch && s.UsbNetwork != null && s.Android != null &&
+                    !string.IsNullOrEmpty(s.UsbNetwork.IpAddress) && !string.IsNullOrEmpty(s.Android.PhoneUsbIp))
+                {
+                    if (s.UsbNetwork.IsStaticIp)
+                    {
+                        _wizardStepText.Text = Strings.F("wiz_step2_mismatch_static", s.UsbNetwork.IpAddress, s.Android.PhoneUsbIp);
+                        _wizDhcpBtn.Visibility = Visibility.Visible;
+                    }
+                    else
+                    {
+                        _wizardStepText.Text = Strings.F("wiz_step2_mismatch", s.Android.PhoneUsbIp, s.UsbNetwork.IpAddress);
+                    }
+                }
+                else
+                {
+                    _wizardStepText.Text = (s.UsbNetwork != null && s.UsbNetwork.MultipleAdaptersDetected)
+                        ? Strings.T("wiz_step2_multi")
+                        : Strings.T("wiz_step2_msg");
+                }
             }
             else if (activeIdx == 2)
             {
                 string ip = (s.UsbNetwork != null && !string.IsNullOrEmpty(s.UsbNetwork.IpAddress)) ? s.UsbNetwork.IpAddress : "";
+                string profileName = (s.Apollo != null && !string.IsNullOrWhiteSpace(s.Apollo.VirtualProfileName))
+                    ? s.Apollo.VirtualProfileName
+                    : "TetherDisplay";
                 _wizardStepText.Text = !string.IsNullOrEmpty(ip)
-                    ? Strings.F("wiz_step3_fmt", ip)
-                    : Strings.T("wiz_step3_wait");
-                _wizCopyIpBtn.Visibility = !string.IsNullOrEmpty(ip) ? Visibility.Visible : Visibility.Collapsed;
+                    ? Strings.F("wiz_step3_fmt", ip, profileName)
+                    : Strings.F("wiz_step3_wait", profileName);
+                _wizCopyIpBtn.Visibility = (!string.IsNullOrEmpty(ip) && !s.IsSubnetMismatch) ? Visibility.Visible : Visibility.Collapsed;
                 _wizPinBtn.Visibility = Visibility.Visible;
             }
             else if (activeIdx == 3)
@@ -1393,11 +1436,65 @@ namespace TetherDisplay.UI
             }
             _wizardActions.Visibility =
                 (_wizRepairBtn.Visibility == Visibility.Visible ||
+                 _wizDhcpBtn.Visibility == Visibility.Visible ||
                  _wizCopyIpBtn.Visibility == Visibility.Visible ||
                  _wizPinBtn.Visibility == Visibility.Visible ||
                  _wizExtendBtn.Visibility == Visibility.Visible ||
                  _wizScaleBtn.Visibility == Visibility.Visible)
                 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private async Task OnSwitchUsbToDhcpClickedAsync()
+        {
+            if (_isBusy) return;
+            if (_lastSnapshot == null || _lastSnapshot.UsbNetwork == null ||
+                !_lastSnapshot.UsbNetwork.Found || _lastSnapshot.UsbNetwork.MultipleAdaptersDetected ||
+                string.IsNullOrWhiteSpace(_lastSnapshot.UsbNetwork.AdapterName))
+            {
+                AppendLog(Strings.T("val_enable_tether"));
+                return;
+            }
+
+            _isBusy = true;
+            _wizDhcpBtn.IsEnabled = false;
+            _repairBtn.IsEnabled = false;
+            _revertBtn.IsEnabled = false;
+            try
+            {
+                string candidateAdapter = _lastSnapshot.UsbNetwork.AdapterName;
+                bool allowAdb = _settings.AutoAdbEnabled;
+                string selectedSerial = _settings.SelectedDeviceSerial;
+
+                var fresh = await Task.Run(() => CaptureSnapshot(allowAdb, selectedSerial));
+                _lastSnapshot = fresh;
+                if (fresh == null || fresh.UsbNetwork == null || !fresh.UsbNetwork.Found ||
+                    fresh.UsbNetwork.MultipleAdaptersDetected || !fresh.UsbNetwork.IsStaticIp ||
+                    !fresh.IsSubnetMismatch ||
+                    !string.Equals(fresh.UsbNetwork.AdapterName, candidateAdapter, StringComparison.OrdinalIgnoreCase))
+                {
+                    AppendLog(Strings.CurrentLang == "tr"
+                        ? "[INFO] USB ağ durumu değiştiği için DHCP geçişi iptal edildi."
+                        : "[INFO] USB network state changed — DHCP switch cancelled.");
+                    return;
+                }
+
+                string adapter = fresh.UsbNetwork.AdapterName;
+                AppendLog("DHCP Switch -> Adapter: " + adapter);
+                var res = await Task.Run(() => _apollo.RunSwitchUsbToDhcpElevated(adapter));
+                AppendLog((res.Success ? "[OK] " : "[INFO/FAIL] ") + res.Message);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[ERR] " + ex.Message);
+            }
+            finally
+            {
+                _isBusy = false;
+                _wizDhcpBtn.IsEnabled = true;
+                _repairBtn.IsEnabled = true;
+                _revertBtn.IsEnabled = true;
+            }
+            await RefreshStatusAsync();
         }
 
         private async Task OnCopyDiagnosticsClickedAsync()

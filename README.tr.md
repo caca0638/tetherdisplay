@@ -19,8 +19,8 @@
   * **Güvenli Mod (Varsayılan):** `adb.exe` hiç başlatılmaz, telefon ekranına dokunulmaz. PC tarafındaki USB adaptör, Apollo sanal ekran ve Windows AMOLED ayarlarını yönetirken Artemis'i elle açarsınız.
   * **Tam Otomatik Mod (İsteğe Bağlı):** Hedef telefonu ADB seri numarasıyla (`-s <serial>`) sabitler; birden fazla cihaz (ör. telefon + Android emülatör) bağlıysa açık seçim ister. Apollo'daki kayıtlı host ve sanal ekran profilini eşleştirir; Artemis kartları belirsizse kör tıklamak yerine neyi seçmeniz gerektiğini gösterir, doğrulanmış oturum hedefini yalnızca gerçek oturum doğrulandıktan sonra kaydeder (CLI'da `LastSyncedTarget` ile cihaz/IP/host/profil; uygulamada `LastSyncedIp`) ve Watchdog hatalarından sonra kontrollü bekleme ile yeniden dener.
 * **Fiziksel Monitör Ayrımı:** Diğer fiziksel monitörler arayüzde bilgi amaçlı gösterilebilir; Başlat/Durdur ve Watchdog kararları yalnızca Apollo'nun `SudoMaker` sanal ekranına ve doğrulanmış oturuma göre verilir.
-* **Hızlı Sanal Ekran Kapanması:** Apollo'da `terminate-on-pause = true`, `dd_config_revert_on_disconnect = enabled`, `dd_config_revert_delay = 0` ve `ping_timeout = 2500 ms` ayarlarını uygular. Artemis kapatıldığında/duraklatıldığında sanal ekran hızla kalkar; kablo yayın sırasında çekilirse Apollo `2.5 sn` ping zaman aşımı sonrasında sanal ekranı kaldırıp pencereleri ana ekrana döndürür.
-* **Tek Adaptörlü Kurulum ve Geri Alma:** Seçili USB adaptörünün IP adresi ile ağ geçidini korur, diğer rotalara öncelik vermek için arayüz metriğini yükseltir ve ağ profilini ayarlar. DHCP’yi açmak için `-UseDhcp` kullanın. **"Ayarları Geri Al / Sıfırla"**, yedeklenen adaptörleri ve ayarları kayıtlı durumlarına döndürür.
+* **Sanal Ekranı Kapatma:** Yönetilen Apollo profili `terminate-on-pause` ayarını kullanır. Oturumu bitirmek için Artemis’te **Uygulamadan Çık (Quit App)** seçeneğini kullanın. Apollo’nun yerleşik **Virtual Display** kartı bağlantı kesilince duraklayabilir ve ekranı açık tutabilir.
+* **Tek Adaptörlü Kurulum ve Geri Alma:** Kurulum seçili USB adaptörünün IP adresini ve ağ geçidini varsayılan olarak korur. **DHCP’ye Geç**, diğer varsayılan rotaların öncelik alabilmesi için USB IPv4 arayüz metriğini `9999` yapar. **Ayarları Geri Al / Sıfırla** kayıtlı adaptör ayarlarını geri yükler.
 * **AMOLED & 40 °C Termal Koruma:** İkinci ekranda sabit görev çubuğunu gizler (geri almada eski ayara döner), isteğe bağlı ADB modunda tek tık **AMOLED %38 Parlaklık** sunar ve cihaz sıcaklığı **40 °C** üzerine çıkarsa tepsiden uyarır.
 
 ---
@@ -29,15 +29,17 @@
 
 1. **Windows Kurucusu, Release ZIP veya Kaynaktan Derleme:**
    * **Önerilen:** **[GitHub Releases](https://github.com/caca0638/tetherdisplay/releases)** sayfasından **`TetherDisplay-Setup.exe`** ve **`SHA256SUMS.txt`** dosyalarını indirip `Program Files\TetherDisplay` altına kurun ve Başlat Menüsü'nden çalıştırın, **VEYA**
-   * **`TetherDisplay-win-x64.zip`** ve **`SHA256SUMS.txt`** indirip tüm arşivi bir klasöre çıkarın *(`scripts/` ve `dependency-hashes.json` `TetherDisplay.exe` yanında kalmalıdır)* ve **`TetherDisplay.exe`** dosyasını çalıştırın, **VEYA**
+   * **`TetherDisplay-win-x64.zip`** ve **`SHA256SUMS.txt`** indirip tüm arşivi bir klasöre çıkarın *(`scripts/`, `assets/` ve `dependency-hashes.json` dosyalarını `TetherDisplay.exe` yanında tutun)* ve **`TetherDisplay.exe`** dosyasını çalıştırın, **VEYA**
    * Repoyu klonlayıp **`Start-TetherDisplay.bat`** dosyasına çift tıklayın (Windows'un yerleşik `csc.exe` derleyicisiyle kaynaktan derler).
 2. **4 Adımlı Kurulum Sihirbazı:**
    Uygulama ilk açılışta yalnızca sıradaki tek adımı vurgulayan ve tüm adımlar yeşil olunca otomatik daralan bir sihirbaz gösterir:
-   * **1) Apollo & Sürücü:** **"Kur & Onar"** butonuna tıklayın *(UAC yalnızca kurulum/geri almada istenir)*. İndirilenler `%LOCALAPPDATA%\TetherDisplay\downloads` altında tutulur; resmi **[Apollo v0.4.6](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6)** ve **[Artemis v20.2.6](https://github.com/ClassicOldSong/moonlight-android/releases/tag/v20.2.6)** dosyaları `dependency-hashes.json` ile SHA-256 doğrulanır, yükseltilmiş Apollo kurucusu yalnızca Administrators/SYSTEM erişimli geçici klasörden çalıştırılır ve **SudoVDA** sürücüsü denetlenir *(ADB isteğe bağlıdır)*.
-   * **2) USB Kablosu & Tethering:** Telefonu veri destekli USB kabloyla bağlayıp **USB İnternet Paylaşımı (USB Tethering)** açın *(mobil veri kapalıyken de çalışır)*.
-   * **3) Artemis Eşleştir & Bağlan:** İlk kullanımda `https://localhost:47990` adresinde yerel kullanıcı adı/parola oluşturun. Ardından **IP Kopyala**'ya tıklayıp Artemis'e ekleyin, gerekirse **PIN Sayfası** (`https://localhost:47990/pin`) ile eşleştirin ve **TetherDisplay**'i başlatın *(gerçek yayın doğrulandığında yeşil olur)*.
+   * **1) Apollo ve Sürücü:** **Kur & Onar**’a tıklayın. TetherDisplay, SHA-256 ile doğrulanan **[Apollo v0.4.6](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6)** ve **[Artemis v20.2.6](https://github.com/ClassicOldSong/moonlight-android/releases/tag/v20.2.6)** dosyalarını kullanıcı önbelleğine indirir ve **SudoVDA** sürücüsünü denetler. ADB isteğe bağlıdır.
+   * **2) USB Kablosu ve Paylaşım:** Telefonu veri kablosuyla bağlayıp **USB İnternet Paylaşımı**’nı açın. Sihirbaz eski bir statik IP gösteriyorsa o adaptör için **DHCP’ye Geç**’i kullanın. Windows hâlâ geçerli bir adres almazsa telefonda USB paylaşımını kapatıp açın.
+   * **3) Artemis ile Eşleştir ve Bağlan:** İlk kullanımda `https://localhost:47990` adresinde yerel kullanıcı adı ve parola oluşturun. **IP Kopyala** ve **PIN Sayfası** ile eşleştirin. Zümrüt renkli **TetherDisplay / USB MONITOR** kapağını seçin. Mevcut profilin adı, UUID’si ve varsa özel kapağı korunur. Yayın doğrulandığında adım yeşile döner.
    * **4) Ekranı Genişlet:** **Ekranı Genişlet** butonuna tıklayın (`SetDisplayConfig` ile önceki düzen yedeklenir, sonuç doğrulanır ve **15 saniyelik Koru / Geri Al** onayı çıkar), ardından **Ölçeği Ayarla** (`%150`–`%175`) açın.
    * *(İsteğe bağlı)* **"Tam Otomatik (ADB)"**, cihaz seri sabitleme, **"Otomatik Tak-Çıkar"** veya **"Windows açılışında tepside başlat"** seçeneklerini açabilirsiniz.
+
+Hata bildirimi için **Teşhis Kopyala** ile sürücü durumunu, ekran topolojisini, USB metriğini ve kurulum adımlarının sonucunu alabilirsiniz. Özeti paylaşmadan önce gözden geçirin.
 
 ---
 

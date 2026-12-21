@@ -13,7 +13,7 @@ namespace TetherDisplay.Core
 {
     public sealed class ApolloController
     {
-        public const string AppVersion = "3.3.1";
+        public const string AppVersion = "3.3.2";
 
         private readonly string _rootDir;
         private const string ApolloConfigDir = @"C:\Program Files\Apollo\config";
@@ -175,6 +175,34 @@ namespace TetherDisplay.Core
                    EvaluateSudoVdaDevice(apollo.SudoVdaPresent, apollo.SudoVdaErrorCode);
         }
 
+        public static bool IsStep2Ready(UsbNetworkStatus usb, bool isSubnetMismatch)
+        {
+            return usb != null &&
+                   usb.Found &&
+                   !usb.IsApipa &&
+                   !usb.MultipleAdaptersDetected &&
+                   !string.IsNullOrEmpty(usb.IpAddress) &&
+                   !isSubnetMismatch;
+        }
+
+        public static bool EvaluateSessionLogText(string logContent)
+        {
+            if (string.IsNullOrEmpty(logContent)) return false;
+
+            int lastConnect = logContent.LastIndexOf("CLIENT CONNECTED", StringComparison.OrdinalIgnoreCase);
+            int lastDisconnect = logContent.LastIndexOf("CLIENT DISCONNECTED", StringComparison.OrdinalIgnoreCase);
+            int lastVdaRemoved = logContent.LastIndexOf("Virtual Display removed successfully", StringComparison.OrdinalIgnoreCase);
+            int lastUiStart = logContent.LastIndexOf("Configuration UI available at", StringComparison.OrdinalIgnoreCase);
+            int lastMdnsStart = logContent.LastIndexOf("Registered Apollo mDNS service", StringComparison.OrdinalIgnoreCase);
+
+            int lastStop = Math.Max(Math.Max(lastDisconnect, lastVdaRemoved), Math.Max(lastUiStart, lastMdnsStart));
+            if (lastConnect >= 0 || lastStop >= 0)
+            {
+                return lastConnect > lastStop && lastConnect >= 0;
+            }
+            return false;
+        }
+
         public string GetInstallScriptPath()
         {
             return Path.Combine(_rootDir, "scripts", "install.ps1");
@@ -229,45 +257,60 @@ namespace TetherDisplay.Core
 
         public bool IsApolloSessionLogActive()
         {
-            try
+            string logPath = Path.Combine(ApolloConfigDir, "sunshine.log");
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                string logPath = Path.Combine(ApolloConfigDir, "sunshine.log");
-                if (!File.Exists(logPath)) return false;
-
-                // Read backwards in expanding tail windows (32 KB -> 256 KB -> 2 MB) so long active sessions don't lose CLIENT CONNECTED.
-                using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                try
                 {
-                    long[] windows = { 32768, 262144, 2097152 };
-                    foreach (long win in windows)
+                    if (!File.Exists(logPath)) return false;
+
+                    // Include FileShare.Delete so Apollo can rotate sunshine.log without sharing violations.
+                    using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     {
-                        long readLen = Math.Min(fs.Length, win);
-                        fs.Seek(-readLen, SeekOrigin.End);
-                        byte[] buf = new byte[readLen];
-                        int offset = 0;
-                        while (offset < readLen)
+                        long[] windows = { 32768, 262144, 2097152 };
+                        foreach (long win in windows)
                         {
-                            int n = fs.Read(buf, offset, (int)(readLen - offset));
-                            if (n <= 0) break;
-                            offset += n;
+                            long readLen = Math.Min(fs.Length, win);
+                            fs.Seek(-readLen, SeekOrigin.End);
+                            byte[] buf = new byte[readLen];
+                            int offset = 0;
+                            while (offset < readLen)
+                            {
+                                int n = fs.Read(buf, offset, (int)(readLen - offset));
+                                if (n <= 0) break;
+                                offset += n;
+                            }
+                            string tail = System.Text.Encoding.UTF8.GetString(buf, 0, offset);
+                            int lastConnect = tail.LastIndexOf("CLIENT CONNECTED", StringComparison.OrdinalIgnoreCase);
+                            int lastDisconnect = tail.LastIndexOf("CLIENT DISCONNECTED", StringComparison.OrdinalIgnoreCase);
+                            int lastVdaRemoved = tail.LastIndexOf("Virtual Display removed successfully", StringComparison.OrdinalIgnoreCase);
+                            int lastUiStart = tail.LastIndexOf("Configuration UI available at", StringComparison.OrdinalIgnoreCase);
+                            int lastMdnsStart = tail.LastIndexOf("Registered Apollo mDNS service", StringComparison.OrdinalIgnoreCase);
+                            int lastStop = Math.Max(Math.Max(lastDisconnect, lastVdaRemoved), Math.Max(lastUiStart, lastMdnsStart));
+                            if (lastConnect >= 0 || lastStop >= 0)
+                            {
+                                return EvaluateSessionLogText(tail);
+                            }
+                            if (readLen >= fs.Length) break;
                         }
-                        string tail = System.Text.Encoding.UTF8.GetString(buf, 0, offset);
-                        int lastConnect = tail.LastIndexOf("CLIENT CONNECTED", StringComparison.OrdinalIgnoreCase);
-                        int lastDisconnect = tail.LastIndexOf("CLIENT DISCONNECTED", StringComparison.OrdinalIgnoreCase);
-                        int lastVdaRemoved = tail.LastIndexOf("Virtual Display removed successfully", StringComparison.OrdinalIgnoreCase);
-                        int lastStop = Math.Max(lastDisconnect, lastVdaRemoved);
-                        if (lastConnect >= 0 || lastStop >= 0)
-                        {
-                            return lastConnect > lastStop && lastConnect >= 0;
-                        }
-                        if (readLen >= fs.Length) break;
+                        return false;
+                    }
+                }
+                catch (IOException)
+                {
+                    if (attempt == 0)
+                    {
+                        System.Threading.Thread.Sleep(100);
+                        continue;
                     }
                     return false;
                 }
+                catch
+                {
+                    return false;
+                }
             }
-            catch
-            {
-                return false;
-            }
+            return false;
         }
 
         public ApolloStatus Inspect()
@@ -357,6 +400,80 @@ namespace TetherDisplay.Core
         public ActionResult RunRevertAllElevated()
         {
             return RunElevatedInstallScript("-RevertAll -NoPause", true);
+        }
+
+        public ActionResult RunSwitchUsbToDhcpElevated(string targetAdapterName)
+        {
+            if (string.IsNullOrWhiteSpace(targetAdapterName))
+            {
+                return new ActionResult
+                {
+                    Success = false,
+                    Message = Strings.CurrentLang == "tr"
+                        ? "DHCP'ye geçmek için doğrulanmış bir USB ağ adaptörü gerekli."
+                        : "A verified USB network adapter is required to switch to DHCP."
+                };
+            }
+
+            string scriptPath = GetInstallScriptPath();
+            if (!File.Exists(scriptPath))
+            {
+                return new ActionResult
+                {
+                    Success = false,
+                    Message = "install.ps1 bulunamadı / not found: " + scriptPath
+                };
+            }
+
+            string runId = Guid.NewGuid().ToString("N");
+            DateTime startUtc = DateTime.UtcNow;
+            string safeAdapter = targetAdapterName.Replace("\"", "");
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath +
+                                "\" -SwitchUsbToDhcp -AdapterName \"" + safeAdapter + "\" -RunId \"" + runId + "\" -NoPause",
+                    Verb = "runas",
+                    UseShellExecute = true
+                };
+
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null)
+                    {
+                        return new ActionResult { Success = false, Message = "Elevated process could not start." };
+                    }
+                    proc.WaitForExit();
+
+                    bool reportSucceeded;
+                    string summary = ReadLastReportForMode(LastReportPath, startUtc, proc.ExitCode, "DhcpSwitch", "DHCP Switch", runId, out reportSucceeded);
+                    return new ActionResult
+                    {
+                        Success = (proc.ExitCode == 0 && reportSucceeded),
+                        Message = summary
+                    };
+                }
+            }
+            catch (Win32Exception wex)
+            {
+                if (wex.NativeErrorCode == 1223)
+                {
+                    return new ActionResult
+                    {
+                        Success = false,
+                        Message = Strings.CurrentLang == "tr"
+                            ? "UAC onayı iptal edildi — ağ ayarı değiştirilmedi."
+                            : "UAC approval was cancelled — network settings were not modified."
+                    };
+                }
+                return new ActionResult { Success = false, Message = "Win32 error (" + wex.NativeErrorCode + "): " + wex.Message };
+            }
+            catch (Exception ex)
+            {
+                return new ActionResult { Success = false, Message = "Script error: " + ex.Message };
+            }
         }
 
         private ActionResult RunElevatedInstallScript(string extraArgs, bool isRevert)
@@ -494,6 +611,11 @@ namespace TetherDisplay.Core
         {
             string expectedMode = isRevert ? "Revert" : "Install";
             string operation = isRevert ? "Revert" : "Install/Repair";
+            return ReadLastReportForMode(reportPath, startUtc, exitCode, expectedMode, operation, expectedRunId, out reportSucceeded);
+        }
+
+        public static string ReadLastReportForMode(string reportPath, DateTime startUtc, int exitCode, string expectedMode, string operation, string expectedRunId, out bool reportSucceeded)
+        {
             reportSucceeded = false;
             try
             {
@@ -664,7 +786,7 @@ namespace TetherDisplay.Core
             if (usb != null)
             {
                 sb.AppendLine(string.Format(
-                    "USB: Found={0}, MultipleAdapters={1}, Apipa={2}, StaticIp={3}, HasGateway={4}, SubnetMismatch={5}, VpnActive={6}, WifiConnected={7}",
+                    "USB: Found={0}, MultipleAdapters={1}, Apipa={2}, StaticIp={3}, HasGateway={4}, SubnetMismatch={5}, VpnActive={6}, WifiConnected={7}, Metric={8}",
                     usb.Found,
                     usb.MultipleAdaptersDetected,
                     usb.IsApipa,
@@ -672,11 +794,14 @@ namespace TetherDisplay.Core
                     usb.HasDefaultGateway,
                     snapshot.IsSubnetMismatch,
                     usb.IsVpnActive,
-                    usb.IsWifiConnected));
+                    usb.IsWifiConnected,
+                    usb.InterfaceMetric.HasValue
+                        ? (usb.InterfaceMetric.Value > 0 ? usb.InterfaceMetric.Value.ToString() : "Auto")
+                        : "Unknown"));
             }
             else
             {
-                sb.AppendLine("USB: Found=False, MultipleAdapters=False, Apipa=False, StaticIp=False, HasGateway=False, SubnetMismatch=False, VpnActive=False, WifiConnected=False");
+                sb.AppendLine("USB: Found=False, MultipleAdapters=False, Apipa=False, StaticIp=False, HasGateway=False, SubnetMismatch=False, VpnActive=False, WifiConnected=False, Metric=Unknown");
             }
 
             var adb = snapshot != null ? snapshot.Android : null;

@@ -43,19 +43,20 @@ Include only the dependencies you want the scripts to manage. Without a pin, ins
 ### Full Auto Mode *(Opt-In ADB)*
 Only when you explicitly enable **"Full Auto (ADB)"** does the app run local `adb.exe` commands pinned to your selected device serial (`-s <serial>`). If multiple ADB devices (e.g., phone + emulator) are connected, the app requires explicit device selection. Every command is visible in [src/Core/AdbClient.cs](src/Core/AdbClient.cs) and [scripts/connect.ps1](scripts/connect.ps1):
 * **Read-only telemetry:** `getprop`, `wm size`, `dumpsys battery` (for 40 °C thermal alert), `settings get system screen_brightness`, `ip -4 addr show usb0/rndis0/ncm0`.
-* **Connect / Disconnect:** `am start` (`PcView` / `AddComputerManually`), `am force-stop com.limelight.noir`, `uiautomator dump` + `input tap` (matched against your configured Apollo host and virtual display profile; pauses for manual tap if ambiguous).
+* **Connect:** `am start` (`PcView` / `AddComputerManually`), `uiautomator dump` and `input tap`. Ambiguous Artemis cards require manual selection. The packaged TetherDisplay cover helps identify the managed profile and preserves existing custom artwork. Use **Quit App** in Artemis to end the session.
 * **AMOLED Safe Brightness (manual button):** `settings put system screen_brightness_mode 0` and `settings put system screen_brightness 97` (~38%).
 * **Artemis APK install (only if missing):** installs the APK named in the trusted dependency pin.
 
 ## 3. UAC Scope & LAN Stream Encryption
 * **Daily usage requires zero Administrator privileges.**
-* UAC is requested **only** when running **"Install & Stability Repair"** or **"Revert / Reset All Settings"** ([scripts/install.ps1](scripts/install.ps1)), to configure Apollo, target the selected USB tethering adapter, adjust USB Selective Suspend, or restore saved backups. Cancelling UAC leaves both machine and user (`HKCU`) settings untouched.
+* UAC is requested for `TetherDisplay-Setup.exe`, **Install & Repair**, **Revert / Reset All Settings**, and **Switch to DHCP**. The DHCP action requires an explicitly named USB tethering adapter. It saves that adapter's previous settings, enables IPv4 DHCP and sets its IPv4 interface metric to `9999`. Apollo, USB power and HKCU settings are outside its scope. If Windows has no usable lease after the check, DHCP stays enabled and the wizard asks you to toggle USB tethering on the phone. [Install script](scripts/install.ps1)
 * **LAN Encryption (`lan_encryption_mode = 1`):** Apollo's `lan_encryption_mode = 1` enables LAN stream encryption **depending on client support** (encrypted when supported by the client such as modern Artemis/Moonlight; falls back if unsupported). Pass `-LegacyUnencrypted` to `install.ps1` (`lan_encryption_mode = 0`) only if an older Android client fails to connect.
 
 ## 4. CI Build Integrity & SHA-256 Verification
 Unsigned open-source binaries can trigger Windows SmartScreen warnings. You have two ways to establish trust:
-1. **Verify the official CI Release package:** Every release ZIP (`TetherDisplay-win-x64.zip`) and `TetherDisplay.exe` is built cleanly on Microsoft's `windows-latest` GitHub Actions runner ([.github/workflows/build.yml](.github/workflows/build.yml)), tested by extracting into a clean directory, and published alongside `SHA256SUMS.txt`. First verify the downloaded ZIP hash, then extract the ZIP before verifying `TetherDisplay.exe`:
+1. **Verify the official CI release.** Compare the installer or ZIP and the extracted `TetherDisplay.exe` against `SHA256SUMS.txt`. The Windows runner verifies the ZIP contents, including the Artemis cover. [.github/workflows/build.yml](.github/workflows/build.yml)
    ```powershell
+   Get-FileHash .\TetherDisplay-Setup.exe -Algorithm SHA256
    Get-FileHash .\TetherDisplay-win-x64.zip -Algorithm SHA256
    Expand-Archive .\TetherDisplay-win-x64.zip -DestinationPath .\TetherDisplay
    Get-FileHash .\TetherDisplay\TetherDisplay.exe -Algorithm SHA256
@@ -70,9 +71,13 @@ Click **"Revert / Reset All Settings"** in the app (or run `.\scripts\install.ps
 * Apollo `sunshine.conf` and `apps.json` originals
 * Secondary display taskbar, screensaver, and `HKCU\...\Run\TetherDisplay` startup entry (legacy `AndroidUsbDisplay` entry is also removed on revert)
 
-Setup preserves existing IPv4 addresses and routes unless you request DHCP with `-UseDhcp`. Revert resolves all saved adapters by interface GUID and reports any disconnected adapter that still needs to be restored. Older backups without a GUID require the adapter name, MAC address and interface description to match, and contain only one IPv4 address and gateway.
+Setup preserves existing IPv4 addresses and routes unless you request DHCP with **Switch to DHCP** or the full repair script's `-UseDhcp` option. Revert resolves saved adapters by interface GUID and reports any disconnected adapter that still needs to be restored. Older backups without a GUID require the adapter name, MAC address and interface description to match, and contain only one IPv4 address and gateway.
 
 Power backups created by older versions lack the original power plan GUID. To restore those values, pass the original plan's GUID to `install.ps1 -RevertAll -LegacyPowerScheme`. The desktop app applies and restores HKCU preferences in the signed-in account after it validates the machine operation's report.
+
+## 6. Sharing Diagnostics
+
+**Copy Diagnostics** copies a local summary on request. It includes SudoVDA and display status, the USB interface metric, ADB status and device count, and known install-step identifiers. It omits device serials, IP addresses, hostnames, user paths, PINs and raw logs. Review the summary before posting it publicly.
 
 ---
 

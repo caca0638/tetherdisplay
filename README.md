@@ -19,8 +19,8 @@ Plug in USB, open your second display — **no internet or Wi-Fi required for st
   * **Safe Mode (Default):** Never launches `adb.exe` or touches your phone screen. Manages PC-side USB adapter health, Apollo virtual display status, and Windows AMOLED settings while you open Artemis manually.
   * **Full Auto Mode (Opt-In):** Pins your target phone by ADB serial (`-s <serial>`) and requires explicit selection when multiple devices (e.g., phone + Android emulator) are attached. Matches Apollo's configured host and virtual display profile, asks you to pick manually if Artemis labels are ambiguous, caches the verified target (device, IP, host, and profile in the CLI via `LastSyncedTarget`; IP in the app via `LastSyncedIp`) only after confirming an active virtual display session, and uses controlled retry backoff in Watchdog mode.
 * **Physical Monitor Isolation:** Other physical monitors may be shown for visibility, while Start/Stop and Watchdog decisions strictly track Apollo's `SudoMaker` virtual display and verified active session — plugging in a physical HDMI/DisplayPort monitor never confuses the app.
-* **Fast Virtual Display Teardown:** Configures Apollo with `terminate-on-pause = true`, `dd_config_revert_on_disconnect = enabled`, `dd_config_revert_delay = 0`, and `ping_timeout = 2500 ms`. Closing or pausing Artemis tears down the virtual display promptly; unplugging the USB cable mid-stream waits for the `2.5 s` ping timeout before Apollo removes the virtual display and returns open windows to your main screen.
-* **Single-Adapter Setup & Stateful Revert:** Preserves the selected USB adapter's address and gateway, raises its interface metric to prefer other routes, and adjusts its network profile. Use `-UseDhcp` to enable DHCP explicitly. **"Revert / Reset All Settings"** uses the saved snapshots to restore backed-up adapters and settings.
+* **Virtual Display Teardown:** The managed Apollo profile uses `terminate-on-pause`. Use **Quit App** in Artemis to end the session. Apollo's built-in **Virtual Display** entry can stay paused and keep its screen after a disconnect.
+* **Single-Adapter Setup & Stateful Revert:** Setup preserves the selected USB adapter's address and gateway by default. **Switch to DHCP** sets the USB IPv4 interface metric to `9999` so other default routes can take priority. **Revert / Reset All Settings** restores the saved adapter settings.
 * **AMOLED & Thermal Protection:** Hides the Windows taskbar on secondary screens (saved and restored on revert), offers 1-click **AMOLED 38% Safe Brightness** (in opt-in ADB mode), and warns via tray notification if device temperature reaches **40 °C**.
 
 ---
@@ -29,17 +29,19 @@ Plug in USB, open your second display — **no internet or Wi-Fi required for st
 
 ### 1. Download Windows Installer, Release ZIP, or Build from Source
 * **Recommended:** Download **`TetherDisplay-Setup.exe`** *(available on releases built with Inno Setup)* and **`SHA256SUMS.txt`** from **[GitHub Releases](https://github.com/caca0638/tetherdisplay/releases)**, install to `Program Files\TetherDisplay`, and launch **TetherDisplay** from the Start Menu, **OR**
-* Download **`TetherDisplay-win-x64.zip`** and **`SHA256SUMS.txt`**, extract the full archive into a folder *(keep `scripts/` and `dependency-hashes.json` alongside `TetherDisplay.exe`)*, and launch **`TetherDisplay.exe`**, **OR**
+* Download **`TetherDisplay-win-x64.zip`** and **`SHA256SUMS.txt`**, extract the full archive into a folder *(keep `scripts/`, `assets/` and `dependency-hashes.json` alongside `TetherDisplay.exe`)*, and launch **`TetherDisplay.exe`**, **OR**
 * Clone this repository and double-click **`Start-TetherDisplay.bat`** — it compiles `TetherDisplay.exe` locally with Windows' built-in C# compiler (`csc.exe`, zero SDK required).
 
 ### 2. Guided 4-Step Setup Wizard
 On first launch, **TetherDisplay** shows a collapsible 4-step wizard that highlights only the single next step and auto-collapses once everything is green:
-1. **Apollo & Driver:** Click **"Install & Repair"** *(UAC is requested only for setup or revert)*. `TetherDisplay` caches verified downloads under `%LOCALAPPDATA%\TetherDisplay\downloads`, pins official **[Apollo v0.4.6](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6)** and **[Artemis v20.2.6](https://github.com/ClassicOldSong/moonlight-android/releases/tag/v20.2.6)** by SHA-256 via `dependency-hashes.json`, stages the elevated Apollo installer in an Administrators/SYSTEM-only directory, and checks the **SudoVDA** display driver *(ADB stays optional and is not downloaded by default)*.
-2. **USB Cable & Tethering:** Connect your Android device with a data-capable USB cable and enable **USB Tethering** *(no Wi-Fi Hotspot needed; works with mobile data off)*.
-3. **Pair & Connect in Artemis:** On first run, create your local username/password at `https://localhost:47990`. Then click **Copy IP**, add it in Artemis, enter the 4-digit PIN via **PIN Page** (`https://localhost:47990/pin`), and launch **TetherDisplay** *(turns green only after the active stream session is verified)*.
+1. **Apollo & Driver:** Click **Install & Repair**. TetherDisplay downloads SHA-256-verified **[Apollo v0.4.6](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6)** and **[Artemis v20.2.6](https://github.com/ClassicOldSong/moonlight-android/releases/tag/v20.2.6)** into the user cache and checks the **SudoVDA** driver. ADB stays optional.
+2. **USB Cable & Tethering:** Connect a data-capable USB cable and enable **USB Tethering**. If the wizard flags a stale static IP, use **Switch to DHCP** for that adapter. If Windows still has no usable address, turn USB tethering off and on on the phone.
+3. **Pair & Connect in Artemis:** On first run, create your local username and password at `https://localhost:47990`. Use **Copy IP** and **PIN Page** to pair. Choose the card with the emerald **TetherDisplay / USB MONITOR** cover. An existing profile keeps its name, UUID and any custom artwork. This step turns green once the stream is verified.
 4. **Extend Display:** Click **Extend Display** (`SetDisplayConfig` with pre-change snapshot, post-apply verification, and a **15-second Keep / Revert** safety bar), then click **Adjust Scale** (`150%`–`175%` recommended).
 
 *(Optional)* Enable **"Full Auto (ADB)"**, pick your pinned device if multiple ADB devices exist, and optionally toggle **"Plug & Play (Watchdog)"** or **"Start silently in System Tray with Windows"**.
+
+Use **Copy Diagnostics** to include driver health, display topology, USB metric and setup-step results in a bug report. Review the summary before posting it.
 
 ---
 

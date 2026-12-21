@@ -23,6 +23,7 @@ param(
     [switch]$ApplyUserPrefs,
     [switch]$RestoreTaskbar,
     [switch]$UseDhcp,
+    [switch]$SwitchUsbToDhcp,
     [switch]$LegacyUnencrypted,
     [switch]$RevertAll,
     [guid]$LegacyPowerScheme,
@@ -204,6 +205,26 @@ function Read-MachineBackup {
     return $backup
 }
 
+function New-MachineBackup {
+    [PSCustomObject]@{
+        CapturedAt = (Get-Date).ToString("o")
+        UsbSelectiveSuspend = $null
+        UsbPowerDevices = @()
+        Adapters = @()
+        Apollo = $null
+    }
+}
+
+function Set-TetherDisplayProfileCover($profile, [string]$coverPath) {
+    $currentCover = [string]$profile.'image-path'
+    if ([string]::IsNullOrWhiteSpace($currentCover) -or $currentCover.Trim() -ieq "desktop.png") {
+        if (-not (Test-Path -LiteralPath $coverPath -PathType Leaf)) {
+            throw "The TetherDisplay cover is missing. Extract the full release ZIP or run the Windows installer again."
+        }
+        $profile | Add-Member -NotePropertyName "image-path" -NotePropertyValue $coverPath -Force
+    }
+}
+
 function Test-RecordedAdapter($adapter, $record) {
     if ($record.InterfaceGuid) {
         return ([string]$adapter.InterfaceGuid -eq [string]$record.InterfaceGuid)
@@ -245,6 +266,27 @@ function Get-AdapterSnapshot($adapter) {
         OriginalAutoMetricV6    = [string]$v6.AutomaticMetric
         OriginalNetworkCategory = [string]$profile.NetworkCategory
     }
+}
+
+function Save-UsbAdapterBackup($adapter, $before, $backup) {
+    if (-not $adapter.InterfaceGuid) { throw "USB adapter '$($adapter.Name)' has no interface GUID." }
+    $matching = @($backup.Adapters | Where-Object { Test-RecordedAdapter $adapter $_ })
+    if ($matching.Count -gt 1) { throw "Multiple snapshots match '$($adapter.Name)'." }
+
+    if ($matching.Count -eq 0) {
+        $record = $before.PSObject.Copy()
+        $backup.Adapters = @($backup.Adapters) + $record
+    } else {
+        $record = $matching[0]
+    }
+    if (-not $record.InterfaceGuid) {
+        $record | Add-Member -NotePropertyName "InterfaceGuid" -NotePropertyValue ([string]$adapter.InterfaceGuid)
+    }
+    # Older records use a different restore schema and already restore DHCP unconditionally.
+    if ($before.DhcpChanged -and $record.PSObject.Properties["DhcpChanged"]) {
+        $record.DhcpChanged = $true
+    }
+    Write-JsonFile $machineBackup $backup
 }
 
 function Restore-AdapterSnapshot($adapter, $record) {
@@ -406,7 +448,7 @@ function Get-CandidateUsbAdapters {
 }
 
 function Select-TargetUsbAdapter($preferredName, $allowPrompt) {
-    $candidates = Get-CandidateUsbAdapters
+    $candidates = @(Get-CandidateUsbAdapters)
     if (-not [string]::IsNullOrWhiteSpace($preferredName)) {
         $exact = $candidates | Where-Object { $_.Name -eq $preferredName } | Select-Object -First 1
         if ($exact) { return $exact }
@@ -434,6 +476,67 @@ function Select-TargetUsbAdapter($preferredName, $allowPrompt) {
         return $candidates[$idx - 1]
     }
     return $null
+}
+
+function Wait-UsbDhcpLease([int]$interfaceIndex, [int]$timeoutSeconds = 5) {
+    for ($attempt = 0; $attempt -le $timeoutSeconds; $attempt++) {
+        try {
+            $lease = Get-NetIPAddress -InterfaceIndex $interfaceIndex -AddressFamily IPv4 -ErrorAction Stop |
+                Where-Object {
+                    $_.PrefixOrigin -eq "Dhcp" -and $_.AddressState -eq "Preferred" -and
+                    $_.IPAddress -and $_.IPAddress -notlike "169.254.*" -and
+                    $_.IPAddress -notlike "127.*" -and $_.IPAddress -ne "0.0.0.0"
+                } | Select-Object -First 1
+            if ($lease) { return $lease.IPAddress }
+        } catch {
+            if ($_.CategoryInfo.Category -ne "ObjectNotFound") { throw }
+        }
+        if ($attempt -lt $timeoutSeconds) { Start-Sleep -Seconds 1 }
+    }
+}
+
+function Invoke-UsbDhcpSwitch([string]$adapterName, $backup) {
+    $selectedAdapterNameForReport = ""
+    $exitCode = 1
+    try {
+        if ([string]::IsNullOrWhiteSpace($adapterName)) {
+            throw "Switching to DHCP requires the exact USB adapter name in -AdapterName."
+        }
+        $adapter = Select-TargetUsbAdapter $adapterName $false
+        $selectedAdapterNameForReport = $adapter.Name
+        $before = Get-AdapterSnapshot $adapter
+        $before.DhcpChanged = $before.OriginalDhcp -ne "Enabled"
+        Save-UsbAdapterBackup $adapter $before $backup
+
+        $index = $adapter.InterfaceIndex
+        Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Enabled -AutomaticMetric Disabled -InterfaceMetric 9999 -ErrorAction Stop
+        if ($before.OriginalAutoMetricV6 -eq "Enabled") {
+            Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv6 -AutomaticMetric Disabled -InterfaceMetric 9999 -ErrorAction Stop
+        }
+        if ($before.OriginalNetworkCategory -eq "Public") {
+            Set-NetConnectionProfile -InterfaceIndex $index -NetworkCategory Private -ErrorAction Stop
+        }
+
+        $lease = Wait-UsbDhcpLease $index 3
+        if (-not $lease) {
+            try {
+                Restart-NetAdapter -Name ([WildcardPattern]::Escape($adapter.Name)) -Confirm:$false -ErrorAction Stop
+            } catch {
+                Write-Warning "Could not restart USB adapter '$($adapter.Name)': $($_.Exception.Message)"
+            }
+            $lease = Wait-UsbDhcpLease $index
+        }
+        if (-not $lease) {
+            throw "DHCP is enabled, but Windows has not obtained a usable IPv4 lease. Turn USB tethering off and on on the phone, then check the wizard again."
+        }
+        Add-StepResult $completedSteps "NetworkAdapter" "DHCP lease obtained on '$($adapter.Name)'. IPv4 interface metric is 9999."
+        $exitCode = 0
+    } catch {
+        Add-StepResult $failedSteps "NetworkAdapter" $_.Exception.Message
+        Write-Warning $_.Exception.Message
+    }
+    Save-RunReport "DhcpSwitch" | Out-Null
+    return $exitCode
 }
 
 $usbSubgroup = "2a737441-1930-4402-8d77-b2bebba308a3"
@@ -473,6 +576,10 @@ function Set-UsbSelectiveSuspend($scheme, $ac, $dc) {
 }
 
 # === HKCU-only rollback (no UAC needed) ===
+if ($SwitchUsbToDhcp -and ($RestoreTaskbar -or $ApplyUserPrefs -or $RevertAll -or $UseDhcp)) {
+    Write-Error "-SwitchUsbToDhcp cannot be combined with install, revert or user-preference switches."
+    exit 1
+}
 if ($RestoreTaskbar -or $ApplyUserPrefs) {
     try {
         if ($RestoreTaskbar) { Write-Host (Restore-UserHkcuFromBackup $UserBackupPath) } else { Set-UserDisplayPrefs $UserBackupPath }
@@ -497,6 +604,7 @@ if (-not (Test-IsAdmin)) {
     if (-not [string]::IsNullOrWhiteSpace($AdapterName)) { $argParts += @("-AdapterName", "`"$AdapterName`"") }
     if ($SkipAmoledProtection) { $argParts += "-SkipAmoledProtection" }
     if ($UseDhcp)              { $argParts += "-UseDhcp" }
+    if ($SwitchUsbToDhcp)      { $argParts += "-SwitchUsbToDhcp" }
     if ($LegacyUnencrypted)    { $argParts += "-LegacyUnencrypted" }
     if ($RevertAll)            { $argParts += "-RevertAll" }
     if ($NoPause)              { $argParts += "-NoPause" }
@@ -512,7 +620,7 @@ if (-not (Test-IsAdmin)) {
         exit 1223
     }
     try {
-        if ($proc.ExitCode -eq 0 -and -not $SkipUserPrefs) {
+        if ($proc.ExitCode -eq 0 -and -not ($SkipUserPrefs -or $SwitchUsbToDhcp)) {
             if ($RevertAll) {
                 Restore-UserHkcuFromBackup $UserBackupPath | Out-Null
             } elseif (-not $SkipAmoledProtection) {
@@ -565,6 +673,11 @@ try {
 }
 
 try {
+
+if ($SwitchUsbToDhcp) {
+    if (-not $existingBackup) { $existingBackup = New-MachineBackup }
+    exit (Invoke-UsbDhcpSwitch $AdapterName $existingBackup)
+}
 
 # ============================================================
 # REVERT MODE (-RevertAll): Restores from saved backup snapshot
@@ -705,13 +818,7 @@ Write-Host "  TetherDisplay - Stateful Install & Optimizer" -ForegroundColor Whi
 Write-Host "============================================================" -ForegroundColor Cyan
 
 if (-not $existingBackup) {
-    $existingBackup = [PSCustomObject]@{
-        CapturedAt          = (Get-Date).ToString("o")
-        UsbSelectiveSuspend = $null
-        UsbPowerDevices     = @()
-        Adapters            = @()
-        Apollo              = $null
-    }
+    $existingBackup = New-MachineBackup
 }
 
 # 1. Prepare optional, pinned automation dependencies.
@@ -844,34 +951,36 @@ if ($apolloReady) {
             }
         }
         # Non-destructive merge for apps.json
-            $existingApp = $appsJson.apps | Where-Object { $_.'virtual-display' -eq $true } | Select-Object -First 1
-            if ($existingApp) {
-                $existingApp | Add-Member -NotePropertyName "scale-factor" -NotePropertyValue 100 -Force
-                $existingApp | Add-Member -NotePropertyName "terminate-on-pause" -NotePropertyValue $true -Force
-                $existingApp | Add-Member -NotePropertyName "auto-detach" -NotePropertyValue $true -Force
-                Write-Host "[OK] Preserved & updated Virtual Display profile '$($existingApp.name)'." -ForegroundColor Green
-            } else {
-                $newApp = [PSCustomObject]@{
-                    name                      = "TetherDisplay"
-                    output                    = ""
-                    cmd                       = ""
-                    "exclude-global-prep-cmd" = $false
-                    elevated                  = $false
-                    "auto-detach"             = $true
-                    "terminate-on-pause"      = $true
-                    "wait-all"                = $true
-                    "exit-timeout"            = 5
-                    "prep-cmd"                = @()
-                    detached                  = @()
-                    "image-path"              = "desktop.png"
-                    "virtual-display"         = $true
-                    "use-app-identity"        = $false
-                    "scale-factor"            = 100
-                    uuid                      = [guid]::NewGuid().ToString().ToUpper()
-                }
-                $appsJson.apps = @($newApp) + @($appsJson.apps)
-                Write-Host "[OK] Added 'TetherDisplay' profile while preserving existing apps." -ForegroundColor Green
+        $coverPath = Join-Path $rootDir "assets\TetherDisplay-cover.png"
+        $existingApp = $appsJson.apps | Where-Object { $_.'virtual-display' -eq $true } | Select-Object -First 1
+        if ($existingApp) {
+            $existingApp | Add-Member -NotePropertyName "scale-factor" -NotePropertyValue 100 -Force
+            $existingApp | Add-Member -NotePropertyName "terminate-on-pause" -NotePropertyValue $true -Force
+            $existingApp | Add-Member -NotePropertyName "auto-detach" -NotePropertyValue $true -Force
+            Set-TetherDisplayProfileCover $existingApp $coverPath
+            Write-Host "[OK] Preserved & updated Virtual Display profile '$($existingApp.name)'." -ForegroundColor Green
+        } else {
+            $newApp = [PSCustomObject]@{
+                name                      = "TetherDisplay"
+                output                    = ""
+                cmd                       = ""
+                "exclude-global-prep-cmd" = $false
+                elevated                  = $false
+                "auto-detach"             = $true
+                "terminate-on-pause"      = $true
+                "wait-all"                = $true
+                "exit-timeout"            = 5
+                "prep-cmd"                = @()
+                detached                  = @()
+                "virtual-display"         = $true
+                "use-app-identity"        = $false
+                "scale-factor"            = 100
+                uuid                      = [guid]::NewGuid().ToString().ToUpper()
             }
+            Set-TetherDisplayProfileCover $newApp $coverPath
+            $appsJson.apps = @($newApp) + @($appsJson.apps)
+            Write-Host "[OK] Added 'TetherDisplay' profile while preserving existing apps." -ForegroundColor Green
+        }
         Write-AtomicTextFile $confFile (($lines -join [Environment]::NewLine) + [Environment]::NewLine)
         Write-JsonFile $appsFile $appsJson
         Add-StepResult $completedSteps "ApolloConfig" "Merged sunshine.conf (encrypted=$(-not $LegacyUnencrypted), ping_timeout=2500) & apps.json"
@@ -931,25 +1040,9 @@ try {
         $selectedAdapterNameForReport = $targetAd.Name
         Write-Host "      Target Adapter : $($targetAd.Name) ($($targetAd.InterfaceDescription))" -ForegroundColor Cyan
 
-        if (-not $targetAd.InterfaceGuid) { throw "USB adapter '$($targetAd.Name)' has no interface GUID." }
-        $matchingBackups = @($existingBackup.Adapters | Where-Object { Test-RecordedAdapter $targetAd $_ })
-        if ($matchingBackups.Count -gt 1) { throw "Multiple snapshots match '$($targetAd.Name)'." }
-
         $before = Get-AdapterSnapshot $targetAd
-        if ($matchingBackups.Count -eq 0) {
-            $record = $before.PSObject.Copy()
-            $existingBackup.Adapters = @($existingBackup.Adapters) + $record
-        } else {
-            $record = $matchingBackups[0]
-        }
-        if (-not $record.InterfaceGuid) {
-            $record | Add-Member -NotePropertyName "InterfaceGuid" -NotePropertyValue ([string]$targetAd.InterfaceGuid)
-        }
-        if ($UseDhcp -and $before.OriginalDhcp -ne "Enabled") {
-            $before.DhcpChanged = $true
-            if ($record.PSObject.Properties["DhcpChanged"]) { $record.DhcpChanged = $true }
-        }
-        Write-JsonFile $machineBackup $existingBackup
+        $before.DhcpChanged = [bool]($UseDhcp -and $before.OriginalDhcp -ne "Enabled")
+        Save-UsbAdapterBackup $targetAd $before $existingBackup
 
         try {
             if ($before.DhcpChanged) {
