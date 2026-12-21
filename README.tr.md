@@ -7,7 +7,7 @@
 
 *(Önceki adı **Android USB Display** — mevcut `AndroidUsbDisplay` ayar ve yedekleri otomatik olarak okunur.)*
 
-**USB'yi tak, ikinci ekranı aç — yayın için internet veya Wi-Fi gerekmez.** Görüntü motoru olarak açık kaynak **Apollo (SudoMaker Virtual Display)** + **Artemis** altyapısını kullanır; üstüne sıfır siyah terminal penceresiyle çalışan, **~140 KB** boyutunda native **C# WPF Masaüstü & Sistem Tepsisi (Tray)** uygulamasını ekler.
+**USB'yi tak, ikinci ekranı aç — yayın için internet veya Wi-Fi gerekmez.** Görüntü motoru olarak açık kaynak **Apollo (SudoMaker Virtual Display)** + **Artemis** altyapısını kullanır; üstüne sıfır siyah terminal penceresiyle çalışan, **~206 KB** boyutunda native **C# WPF Masaüstü & Sistem Tepsisi (Tray)** uygulamasını ekler.
 
 ---
 
@@ -17,7 +17,7 @@
 * **Çalışma Zamanında %100 Çevrimdışı:** `TetherDisplay.exe` içinde harici URL, bulut veya telemetri çağrısı yoktur. Hem PC hem telefon Uçak Modundayken kablo üzerinden çalışır.
 * **Varsayılan Güvenli Mod (Sıfır ADB) + İsteğe Bağlı ADB Otomasyonu:**
   * **Güvenli Mod (Varsayılan):** `adb.exe` hiç başlatılmaz, telefon ekranına dokunulmaz. PC tarafındaki USB adaptör, Apollo sanal ekran ve Windows AMOLED ayarlarını yönetirken Artemis'i elle açarsınız.
-  * **Tam Otomatik Mod (İsteğe Bağlı):** Hedef telefonu ADB seri numarasıyla (`-s <serial>`) sabitler; birden fazla cihaz (ör. telefon + Android emülatör) bağlıysa açık seçim ister. Apollo'daki kayıtlı host ve sanal ekran profilini eşleştirir; Artemis kartları belirsizse kör tıklamak yerine neyi seçmeniz gerektiğini gösterir, doğrulanmış oturum hedefini yalnızca gerçek oturum doğrulandıktan sonra kaydeder (CLI'da `LastSyncedTarget` ile cihaz/IP/host/profil; uygulamada `LastSyncedIp`) ve Watchdog hatalarından sonra kontrollü bekleme ile yeniden dener.
+  * **Tam Otomatik Mod (İsteğe Bağlı):** Hedef telefonu ADB seri numarasıyla (`-s <serial>`) sabitler. Birden fazla cihaz bağlıysa açık seçim ister. Apollo’daki bilgisayarı ve sanal ekran profilini eşleştirir, Artemis kartları belirsizse elle seçim ister. Yayın doğrulandıktan sonra cihazı, IP adresini, bilgisayarı ve profili `LastSyncedTarget` alanına kaydeder. Watchdog yeniden denemeler arasında bekler.
 * **Fiziksel Monitör Ayrımı:** Diğer fiziksel monitörler arayüzde bilgi amaçlı gösterilebilir; Başlat/Durdur ve Watchdog kararları yalnızca Apollo'nun `SudoMaker` sanal ekranına ve doğrulanmış oturuma göre verilir.
 * **Sanal Ekranı Kapatma:** Yönetilen Apollo profili `terminate-on-pause` ayarını kullanır. Oturumu bitirmek için Artemis’te **Uygulamadan Çık (Quit App)** seçeneğini kullanın. Apollo’nun yerleşik **Virtual Display** kartı bağlantı kesilince duraklayabilir ve ekranı açık tutabilir.
 * **Tek Adaptörlü Kurulum ve Geri Alma:** Kurulum seçili USB adaptörünün IP adresini ve ağ geçidini varsayılan olarak korur. **DHCP’ye Geç**, diğer varsayılan rotaların öncelik alabilmesi için USB IPv4 arayüz metriğini `9999` yapar. **Ayarları Geri Al / Sıfırla** kayıtlı adaptör ayarlarını geri yükler.
@@ -39,7 +39,9 @@
    * **4) Ekranı Genişlet:** **Ekranı Genişlet** butonuna tıklayın (`SetDisplayConfig` ile önceki düzen yedeklenir, sonuç doğrulanır ve **15 saniyelik Koru / Geri Al** onayı çıkar), ardından **Ölçeği Ayarla** (`%150`–`%175`) açın.
    * *(İsteğe bağlı)* **"Tam Otomatik (ADB)"**, cihaz seri sabitleme, **"Otomatik Tak-Çıkar"** veya **"Windows açılışında tepside başlat"** seçeneklerini açabilirsiniz.
 
-Hata bildirimi için **Teşhis Kopyala** ile sürücü durumunu, ekran topolojisini, USB metriğini ve kurulum adımlarının sonucunu alabilirsiniz. Özeti paylaşmadan önce gözden geçirin.
+Sihirbaz **USB hattının 0 bps’de takıldığını** gösterirse **USB Hattını Yenile**’ye tıklayıp Windows onayını verin. PowerShell’de `.\scripts\install.ps1 -ResetUsbLink -AdapterName "Ethernet 3" -NoPause` komutunu kendi USB adaptörünüzün tam adıyla çalıştırabilirsiniz. Kesinti tekrarlanırsa **Olay Görüntüleyicisi → Windows Günlükleri → Sistem** altında **Microsoft-Windows-NDIS** kaynağının **10400** numaralı olayına bakın. Bu olay adaptörün sıfırlandığını bildirir. Kurulumu tekrarlamadan önce çalıştığından emin olduğunuz bir USB veri kablosunu ve bilgisayarın üzerindeki bir USB portunu deneyin.
+
+Hata bildirimi için **Teşhis Kopyala** ile sürücü durumunu, ekran topolojisini, USB bağlantı hızını, arayüz metriğini ve kurulum adımlarının sonucunu alabilirsiniz. Özeti paylaşmadan önce gözden geçirin.
 
 ---
 

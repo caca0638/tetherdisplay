@@ -47,7 +47,7 @@ function Read-AppSettings {
     }
     $readPath = if (Test-Path $settingsPath) { $settingsPath } elseif (Test-Path $legacySettingsPath) { $legacySettingsPath } else { $null }
     if ($readPath) {
-        foreach ($line in Get-Content $readPath -ErrorAction SilentlyContinue) {
+        foreach ($line in Get-Content -LiteralPath $readPath -Encoding UTF8 -ErrorAction SilentlyContinue) {
             $t = $line.Trim()
             if (-not $t -or $t.StartsWith("#")) { continue }
             $idx = $t.IndexOf("=")
@@ -67,28 +67,43 @@ function Read-AppSettings {
 function Save-SettingKey {
     param([string]$Key, [string]$Value)
     try {
-        if (-not (Test-Path $settingsDir)) {
-            New-Item -ItemType Directory -Path $settingsDir -Force | Out-Null
-        }
-        $lines = @()
-        if (Test-Path $settingsPath) {
-            $lines = @(Get-Content $settingsPath -ErrorAction SilentlyContinue)
-        }
-        $updated = $false
-        $out = New-Object System.Collections.Generic.List[string]
-        foreach ($line in $lines) {
-            if ($line -match "^\s*$([regex]::Escape($Key))\s*=") {
-                if (-not $updated) {
-                    $out.Add("$Key=$Value")
-                    $updated = $true
+        [void][IO.Directory]::CreateDirectory($settingsDir)
+        $keyPattern = '^\s*' + [regex]::Escape($Key) + '\s*='
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        $tempPath = Join-Path $settingsDir ([guid]::NewGuid().ToString("N") + ".tmp")
+        for ($attempt = 0; $attempt -lt 3; $attempt++) {
+            try {
+                $hasCurrent = [IO.File]::Exists($settingsPath)
+                $lines = if ($hasCurrent) {
+                    [IO.File]::ReadAllLines($settingsPath, [Text.Encoding]::UTF8)
+                } elseif ([IO.File]::Exists($legacySettingsPath)) {
+                    [IO.File]::ReadAllLines($legacySettingsPath, [Text.Encoding]::UTF8)
                 }
-            } else {
-                $out.Add($line)
+                $updated = $false
+                $out = New-Object 'System.Collections.Generic.List[string]'
+                foreach ($line in $lines) {
+                    if ($line -notmatch $keyPattern) {
+                        $out.Add($line)
+                    } elseif (-not $updated) {
+                        $out.Add("$Key=$Value")
+                        $updated = $true
+                    }
+                }
+                if (-not $updated) { $out.Add("$Key=$Value") }
+                [IO.File]::WriteAllLines($tempPath, $out.ToArray(), $utf8NoBom)
+                if ($hasCurrent) {
+                    [IO.File]::Replace($tempPath, $settingsPath, [NullString]::Value)
+                } else {
+                    [IO.File]::Move($tempPath, $settingsPath)
+                }
+                return
+            } catch [IO.IOException] {
+                if ($attempt -eq 2) { throw }
+                Start-Sleep -Milliseconds 50
+            } finally {
+                if ([IO.File]::Exists($tempPath)) { [IO.File]::Delete($tempPath) }
             }
         }
-        if (-not $updated) { $out.Add("$Key=$Value") }
-        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-        [System.IO.File]::WriteAllLines($settingsPath, $out.ToArray(), $utf8NoBom)
     } catch {
         Write-Host "[WARN] Could not save $Key to settings.ini: $($_.Exception.Message)" -ForegroundColor Yellow
     }
@@ -305,10 +320,24 @@ function Get-ApolloHostInfo {
     }
 }
 
-function Test-ApolloVirtualDisplaySession {
-    $hasVirtualDisplay = $false
+function Test-ApolloDisplayAttached {
+    # Use the same active CCD target detection as the desktop app, including Clone.
+    $exePath = Join-Path $rootDir "TetherDisplay.exe"
+    if (Test-Path -LiteralPath $exePath -PathType Leaf) {
+        try {
+            [void][Reflection.Assembly]::LoadFrom($exePath)
+            $paths = $null
+            if ([TetherDisplay.Core.DisplayMonitor]::TryGetActiveCcdPaths([ref]$paths) -and
+                ($paths | Where-Object IsApolloTarget | Select-Object -First 1)) {
+                return $true
+            }
+        } catch { Write-Verbose "Could not query active CCD targets: $($_.Exception.Message)" }
+    }
+
+    # Fall back to GDI for source-only use and when CCD is unavailable.
     try {
-        Add-Type -TypeDefinition @"
+        if (-not ('AudDisplayCheck' -as [type])) {
+            Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class AudDisplayCheck {
@@ -339,10 +368,15 @@ public static class AudDisplayCheck {
         return false;
     }
 }
-"@ -ErrorAction SilentlyContinue
-        $hasVirtualDisplay = [AudDisplayCheck]::HasApolloVirtualDisplay()
+"@ -ErrorAction Stop
+        }
+        return [AudDisplayCheck]::HasApolloVirtualDisplay()
     } catch { Write-Verbose "Could not inspect the virtual display: $($_.Exception.Message)" }
+    return $false
+}
 
+function Test-ApolloVirtualDisplaySession {
+    if (-not (Test-ApolloDisplayAttached)) { return $false }
     $logActive = $false
     $logPath = "C:\Program Files\Apollo\config\sunshine.log"
     if (Test-Path $logPath) {
@@ -364,7 +398,7 @@ public static class AudDisplayCheck {
         } catch { Write-Verbose "Could not read the Apollo log: $($_.Exception.Message)" }
     }
 
-    return ($hasVirtualDisplay -and $logActive)
+    return $logActive
 }
 
 function Get-AndroidUsbAdapter {
@@ -382,10 +416,17 @@ function Get-AndroidUsbAdapter {
     return $candidates
 }
 
+function Test-UsbLinkStalled($adapter) {
+    [uint64]$speedBps = 0
+    return ($null -ne $adapter -and [uint64]::TryParse([string]$adapter.Speed, [ref]$speedBps) -and $speedBps -eq 0)
+}
+
 function Get-ValidUsbIp($adapter) {
-    if (-not $adapter) { return $null }
+    if (-not $adapter -or (Test-UsbLinkStalled $adapter)) { return $null }
     $ipObj = Get-NetIPAddress -InterfaceIndex $adapter.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-             Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -notlike "127.*" } |
+             Where-Object { $_.AddressState -eq "Preferred" -and $_.IPAddress -and
+                 $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -notlike "127.*" -and
+                 $_.IPAddress -ne "0.0.0.0" } |
              Select-Object -First 1
     if ($ipObj) { return $ipObj.IPAddress }
     return $null
@@ -579,12 +620,16 @@ function Connect-Once {
     $usbAdapter = Get-AndroidUsbAdapter
     $usbIp = Get-ValidUsbIp $usbAdapter
 
-    if (-not $usbIp -and $targetSerial -and -not $StatusOnly -and (-not $AdapterName -or $usbAdapter)) {
+    if (-not $usbIp -and -not (Test-UsbLinkStalled $usbAdapter) -and $targetSerial -and -not $StatusOnly -and (-not $AdapterName -or $usbAdapter)) {
         Try-HealUsbTethering $adb $targetSerial | Out-Null
         $usbAdapter = Get-AndroidUsbAdapter
         $usbIp = Get-ValidUsbIp $usbAdapter
     }
 
+    if (Test-UsbLinkStalled $usbAdapter) {
+        Write-Host "[WAITING] USB adapter '$($usbAdapter.Name)' is stalled at 0 bps. Use Reset USB Link or reconnect the USB cable." -ForegroundColor Yellow
+        return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $null; Reason = "USB link stalled at 0 bps" }
+    }
     if (-not $usbIp) {
         Write-Host "[WAITING] No valid USB Tethering IP found." -ForegroundColor Yellow
         Write-Host "          Enable 'USB Tethering' on your Android device and try again." -ForegroundColor Gray

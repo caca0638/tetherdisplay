@@ -122,17 +122,76 @@ namespace TetherDisplay.Core
                     Directory.CreateDirectory(dir);
                 }
 
-                var sb = new StringBuilder();
-                sb.AppendLine("# TetherDisplay Settings (100% local)");
-                sb.AppendLine("AutoAdbEnabled=" + (AutoAdbEnabled ? "true" : "false"));
-                sb.AppendLine("WatchdogEnabled=" + (WatchdogEnabled ? "true" : "false"));
-                sb.AppendLine("StartWithWindows=" + (StartWithWindows ? "true" : "false"));
-                sb.AppendLine("Language=" + (Language ?? ""));
-                sb.AppendLine("LastSyncedIp=" + (LastSyncedIp ?? ""));
-                sb.AppendLine("LastSyncedTarget=" + (LastSyncedTarget ?? ""));
-                sb.AppendLine("SelectedDeviceSerial=" + (SelectedDeviceSerial ?? ""));
+                var lines = new System.Collections.Generic.List<string>();
+                var knownKeys = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    { "AutoAdbEnabled", AutoAdbEnabled ? "true" : "false" },
+                    { "WatchdogEnabled", WatchdogEnabled ? "true" : "false" },
+                    { "StartWithWindows", StartWithWindows ? "true" : "false" },
+                    { "Language", Language ?? "" },
+                    { "LastSyncedIp", LastSyncedIp ?? "" },
+                    { "LastSyncedTarget", LastSyncedTarget ?? "" },
+                    { "SelectedDeviceSerial", SelectedDeviceSerial ?? "" }
+                };
 
-                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+                string tempPath = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    try
+                    {
+                        lines.Clear();
+                        bool hasCurrent = File.Exists(path);
+                        string readPath = hasCurrent ? path : (File.Exists(GetLegacySettingsFilePath()) ? GetLegacySettingsFilePath() : null);
+                        var written = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+                        if (!string.IsNullOrEmpty(readPath))
+                        {
+                            foreach (string rawLine in File.ReadAllLines(readPath, Encoding.UTF8))
+                            {
+                                string trimmed = (rawLine ?? "").Trim();
+                                int eq = trimmed.IndexOf('=');
+                                if (eq > 0 && !trimmed.StartsWith("#"))
+                                {
+                                    string key = trimmed.Substring(0, eq).Trim();
+                                    string val;
+                                    if (knownKeys.TryGetValue(key, out val))
+                                    {
+                                        if (written.Add(key)) lines.Add(key + "=" + val);
+                                        continue;
+                                    }
+                                }
+                                lines.Add(rawLine ?? "");
+                            }
+                        }
+                        if (lines.Count == 0) lines.Add("# TetherDisplay Settings (100% local)");
+                        foreach (var kv in knownKeys)
+                        {
+                            if (written.Add(kv.Key)) lines.Add(kv.Key + "=" + kv.Value);
+                        }
+
+                        File.WriteAllLines(tempPath, lines.ToArray(), new UTF8Encoding(false));
+                        if (hasCurrent)
+                        {
+                            File.Replace(tempPath, path, null);
+                        }
+                        else
+                        {
+                            File.Move(tempPath, path);
+                        }
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (attempt == 2) throw;
+                        System.Threading.Thread.Sleep(50);
+                    }
+                    finally
+                    {
+                        if (File.Exists(tempPath))
+                        {
+                            try { File.Delete(tempPath); } catch { }
+                        }
+                    }
+                }
                 LastError = "";
                 return true;
             }

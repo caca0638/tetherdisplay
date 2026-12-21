@@ -13,7 +13,7 @@ namespace TetherDisplay.Core
 {
     public sealed class ApolloController
     {
-        public const string AppVersion = "3.3.3";
+        public const string AppVersion = "3.3.4";
 
         private readonly string _rootDir;
         private const string ApolloConfigDir = @"C:\Program Files\Apollo\config";
@@ -842,7 +842,9 @@ namespace TetherDisplay.Core
                         snapshot.ApolloVirtualDisplay.Height,
                         snapshot.ApolloVirtualDisplay.RefreshRateHz,
                         snapshot.ApolloVirtualDisplay.DpiPercent)
-                    : "Inactive";
+                    : (snapshot.IsApolloCloned
+                        ? "Cloned"
+                        : (snapshot.HasApolloCcdTarget ? "Attached" : "Inactive"));
                 int physCount = (snapshot.PrimaryDisplay != null ? 1 : 0) +
                                 (snapshot.OtherPhysicalDisplays != null ? snapshot.OtherPhysicalDisplays.Count : 0);
                 sb.AppendLine(string.Format(

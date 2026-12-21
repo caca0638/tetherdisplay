@@ -7,7 +7,7 @@ Turn any **Android phone or tablet (Android 5.0 – 17+)** into a wired USB seco
 
 *(Formerly **Android USB Display** — existing settings and backups under `AndroidUsbDisplay` are detected and migrated automatically.)*
 
-Plug in USB, open your second display — **no internet or Wi-Fi required for streaming**. Built as a lightweight native **C# WPF Desktop & System Tray app (~140 KB)** on top of the open-source **Apollo (SudoMaker Virtual Display)** + **Artemis** streaming engine.
+Plug in USB, open your second display — **no internet or Wi-Fi required for streaming**. Built as a lightweight native **C# WPF Desktop & System Tray app (~206 KB)** on top of the open-source **Apollo (SudoMaker Virtual Display)** + **Artemis** streaming engine.
 
 ---
 
@@ -17,7 +17,7 @@ Plug in USB, open your second display — **no internet or Wi-Fi required for st
 * **100% Offline at Runtime:** Zero external URLs, zero cloud calls, zero telemetry in `TetherDisplay.exe`. Works over a USB cable even with both PC and Android in Airplane Mode.
 * **Safe Mode by Default (Zero ADB) + Opt-In ADB Automation:**
   * **Safe Mode (Default):** Never launches `adb.exe` or touches your phone screen. Manages PC-side USB adapter health, Apollo virtual display status, and Windows AMOLED settings while you open Artemis manually.
-  * **Full Auto Mode (Opt-In):** Pins your target phone by ADB serial (`-s <serial>`) and requires explicit selection when multiple devices (e.g., phone + Android emulator) are attached. Matches Apollo's configured host and virtual display profile, asks you to pick manually if Artemis labels are ambiguous, caches the verified target (device, IP, host, and profile in the CLI via `LastSyncedTarget`; IP in the app via `LastSyncedIp`) only after confirming an active virtual display session, and uses controlled retry backoff in Watchdog mode.
+  * **Full Auto Mode (Opt-In):** Pins your target phone by ADB serial (`-s <serial>`) and requires explicit selection when multiple devices (e.g., phone + Android emulator) are attached. Matches Apollo's configured host and virtual display profile, asks you to pick manually if Artemis labels are ambiguous, and caches the device, IP, host, and profile in `LastSyncedTarget` after confirming an active virtual display session. Watchdog retries with a delay between attempts.
 * **Physical Monitor Isolation:** Other physical monitors may be shown for visibility, while Start/Stop and Watchdog decisions strictly track Apollo's `SudoMaker` virtual display and verified active session — plugging in a physical HDMI/DisplayPort monitor never confuses the app.
 * **Virtual Display Teardown:** The managed Apollo profile uses `terminate-on-pause`. Use **Quit App** in Artemis to end the session. Apollo's built-in **Virtual Display** entry can stay paused and keep its screen after a disconnect.
 * **Single-Adapter Setup & Stateful Revert:** Setup preserves the selected USB adapter's address and gateway by default. **Switch to DHCP** sets the USB IPv4 interface metric to `9999` so other default routes can take priority. **Revert / Reset All Settings** restores the saved adapter settings.
@@ -41,7 +41,9 @@ On first launch, **TetherDisplay** shows a collapsible 4-step wizard that highli
 
 *(Optional)* Enable **"Full Auto (ADB)"**, pick your pinned device if multiple ADB devices exist, and optionally toggle **"Plug & Play (Watchdog)"** or **"Start silently in System Tray with Windows"**.
 
-Use **Copy Diagnostics** to include driver health, display topology, USB metric and setup-step results in a bug report. Review the summary before posting it.
+If the wizard reports a **USB link stalled at 0 bps**, click **Reset USB Link** and approve Windows’ prompt. From PowerShell, use `.\scripts\install.ps1 -ResetUsbLink -AdapterName "Ethernet 3" -NoPause`, substituting your exact USB adapter name. If the connection keeps dropping, check **Event Viewer → Windows Logs → System** for **Microsoft-Windows-NDIS** event **10400**, which records an adapter reset. Try a known-good USB data cable and a direct USB port before repeating setup.
+
+Use **Copy Diagnostics** to include driver health, display topology, USB link speed, interface metric, and setup-step results in a bug report. Review the summary before posting it.
 
 ---
 

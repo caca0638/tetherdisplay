@@ -205,6 +205,9 @@ namespace TetherDisplay.Core
         public DisplayInfo ApolloVirtualDisplay { get; set; }
         public System.Collections.Generic.List<DisplayInfo> OtherPhysicalDisplays { get; set; }
         public DisplayTopology Topology { get; set; }
+        public bool CcdQuerySucceeded { get; set; }
+        public bool HasApolloCcdTarget { get; set; }
+        public bool IsApolloCloned { get; set; }
         public bool HasIndependentCcdSource { get; set; }
         public UsbNetworkStatus UsbNetwork { get; set; }
         public AndroidDeviceStatus Android { get; set; }
@@ -230,17 +233,22 @@ namespace TetherDisplay.Core
             }
         }
 
-        // Strict session check: requires BOTH our Apollo virtual display AND a verified active stream session.
+        public bool HasApolloVirtualDisplay
+        {
+            get { return ApolloVirtualDisplay != null || HasApolloCcdTarget; }
+        }
+
+        // Strict session check: requires BOTH our Apollo virtual display (via GDI or active CCD target) AND a verified active stream session.
         // Physical second monitors (HDMI/DP) NEVER trigger this!
         public bool IsAndroidSessionActive
         {
-            get { return ApolloVirtualDisplay != null && IsSessionVerified; }
+            get { return HasApolloVirtualDisplay && IsSessionVerified; }
         }
 
         // True if a leftover SudoMaker virtual display exists without an active stream session.
         public bool IsStaleVirtualDisplay
         {
-            get { return ApolloVirtualDisplay != null && !IsSessionVerified; }
+            get { return HasApolloVirtualDisplay && !IsSessionVerified; }
         }
 
         public bool IsSubnetMismatch

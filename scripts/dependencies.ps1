@@ -20,6 +20,17 @@ function Get-DependencyPin($name) {
     return $pin
 }
 
+function Publish-VerifiedDependencyFile($tempPath, $path, $expectedHash) {
+    try {
+        [IO.File]::Move($tempPath, $path)
+    } catch [IO.IOException] {
+        if (-not [IO.File]::Exists($path) -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expectedHash) {
+            throw
+        }
+    }
+}
+
 function Get-VerifiedDependencyFile($name, [switch]$Download) {
     $pin = Get-DependencyPin $name
     if (-not $pin) { return $null }
@@ -42,7 +53,7 @@ function Get-VerifiedDependencyFile($name, [switch]$Download) {
         if ((Get-FileHash -LiteralPath $tempPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne $pin.Sha256) {
             throw "SHA-256 mismatch for downloaded $($pin.File)."
         }
-        [System.IO.File]::Move($tempPath, $path)
+        Publish-VerifiedDependencyFile $tempPath $path $pin.Sha256
         return $path
     } finally {
         if ([System.IO.File]::Exists($tempPath)) { [System.IO.File]::Delete($tempPath) }
@@ -93,7 +104,7 @@ function Get-VerifiedPlatformTools([switch]$Install) {
                 if ((Get-FileHash -LiteralPath $tempPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) {
                     throw "Could not verify the extracted Platform-Tools file: $path"
                 }
-                [IO.File]::Move($tempPath, $path)
+                Publish-VerifiedDependencyFile $tempPath $path $expected
             } finally {
                 if ([IO.File]::Exists($tempPath)) { [IO.File]::Delete($tempPath) }
             }

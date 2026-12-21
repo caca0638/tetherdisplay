@@ -27,6 +27,8 @@ namespace TetherDisplay.UI
         private readonly DispatcherTimer _extendConfirmTimer;
 
         private bool _isBusy;
+        private bool _isExtending;
+        private bool _exitAfterExtend;
         private bool _wizardUserExpanded;
         private bool _wizardUserCollapsed;
         private DisplayLayoutSnapshot _pendingDisplaySnapshot;
@@ -259,6 +261,14 @@ namespace TetherDisplay.UI
 
         public void ExitApplication()
         {
+            if (_isExtending)
+            {
+                _exitAfterExtend = true;
+                AppendLog(Strings.CurrentLang == "tr"
+                    ? "[INFO] Ekran genişletme tamamlanınca geri alınıp çıkılacak..."
+                    : "[INFO] Waiting for display extend to finish before reverting and exiting...");
+                return;
+            }
             if (_pendingDisplaySnapshot != null)
             {
                 _extendConfirmTimer.Stop();
@@ -266,10 +276,16 @@ namespace TetherDisplay.UI
                 if (res.Success)
                 {
                     _pendingDisplaySnapshot = null;
+                    _extendDeadlineUtc = DateTime.MinValue;
                 }
                 else
                 {
+                    _keepRevertText.Text = (Strings.CurrentLang == "tr"
+                        ? "Geri yükleme başarısız — çıkmadan önce tekrar deneyin: "
+                        : "Restore failed — retry before exiting: ") + res.Message;
+                    _keepRevertBanner.Visibility = Visibility.Visible;
                     AppendLog("[WARN] " + res.Message);
+                    return;
                 }
             }
             _allowExit = true;
@@ -1058,8 +1074,10 @@ namespace TetherDisplay.UI
             var android = _adb.InspectDevice(allowAdb, selectedSerial ?? _settings.SelectedDeviceSerial);
             var usbNet = NetworkManager.Inspect(android.PhoneUsbIp, android.PhoneUsbPrefixLength);
             System.Collections.Generic.List<CcdPathSummary> ccdPaths;
-            bool hasIndependentCcd = DisplayMonitor.TryGetActiveCcdPaths(out ccdPaths) &&
-                                     DisplayMonitor.HasIndependentApolloCcdSource(ccdPaths);
+            bool ccdOk = DisplayMonitor.TryGetActiveCcdPaths(out ccdPaths);
+            bool hasApolloCcd = ccdOk && ccdPaths.Any(p => p != null && p.IsApolloTarget);
+            bool isApolloCloned = ccdOk && DisplayMonitor.HasSharedApolloCcdSource(ccdPaths);
+            bool hasIndependentCcd = ccdOk && DisplayMonitor.HasIndependentApolloCcdSource(ccdPaths);
 
             return new SystemSnapshot
             {
@@ -1067,6 +1085,9 @@ namespace TetherDisplay.UI
                 ApolloVirtualDisplay = apolloVirtual,
                 OtherPhysicalDisplays = otherPhysical,
                 Topology = DisplayMonitor.GetCurrentTopology(),
+                CcdQuerySucceeded = ccdOk,
+                HasApolloCcdTarget = hasApolloCcd,
+                IsApolloCloned = isApolloCloned,
                 HasIndependentCcdSource = hasIndependentCcd,
                 UsbNetwork = usbNet,
                 Android = android,
@@ -1088,7 +1109,9 @@ namespace TetherDisplay.UI
             if (active)
             {
                 _statusDot.Fill = AccentGreen;
-                _statusPillText.Text = Strings.F("status_connected_fmt", s.ApolloVirtualDisplay.RefreshRateHz);
+                _statusPillText.Text = s.ApolloVirtualDisplay != null
+                    ? Strings.F("status_connected_fmt", s.ApolloVirtualDisplay.RefreshRateHz)
+                    : (s.IsApolloCloned ? Strings.T("status_connected_cloned") : Strings.T("status_connected_attached"));
                 _statusPill.Background = BrushOf("#064E3B");
             }
             else if (staleVda)
@@ -1149,10 +1172,19 @@ namespace TetherDisplay.UI
             bool hasPhysExt = s.OtherPhysicalDisplays != null && s.OtherPhysicalDisplays.Count > 0;
             if (active || staleVda)
             {
-                _cardDisplayMain.Text = string.Format("{0}×{1} · {2} Hz", s.ApolloVirtualDisplay.Width, s.ApolloVirtualDisplay.Height, s.ApolloVirtualDisplay.RefreshRateHz);
-                _cardDisplayMain.Foreground = active ? AccentGreen : AccentAmber;
-                string extraPhys = hasPhysExt ? string.Format(" · +{0} HDMI", s.OtherPhysicalDisplays.Count) : "";
-                _cardDisplaySub.Text = Strings.F("val_dpi_fmt", s.ApolloVirtualDisplay.DpiPercent, Strings.T("val_virtual")) + extraPhys;
+                if (s.ApolloVirtualDisplay != null)
+                {
+                    _cardDisplayMain.Text = string.Format("{0}×{1} · {2} Hz", s.ApolloVirtualDisplay.Width, s.ApolloVirtualDisplay.Height, s.ApolloVirtualDisplay.RefreshRateHz);
+                    _cardDisplayMain.Foreground = active ? AccentGreen : AccentAmber;
+                    string extraPhys = hasPhysExt ? string.Format(" · +{0} HDMI", s.OtherPhysicalDisplays.Count) : "";
+                    _cardDisplaySub.Text = Strings.F("val_dpi_fmt", s.ApolloVirtualDisplay.DpiPercent, Strings.T("val_virtual")) + extraPhys;
+                }
+                else
+                {
+                    _cardDisplayMain.Text = s.IsApolloCloned ? Strings.T("val_cloned_vda") : Strings.T("val_attached_vda");
+                    _cardDisplayMain.Foreground = active ? (s.IsApolloCloned ? AccentAmber : AccentGreen) : AccentAmber;
+                    _cardDisplaySub.Text = s.IsApolloCloned ? Strings.T("val_cloned_sub") : Strings.T("val_virtual");
+                }
             }
             else
             {
@@ -1324,7 +1356,7 @@ namespace TetherDisplay.UI
             {
                 ShowAlert(Strings.T("alert_stale_vda"), Strings.T("alert_hide_btn"), HideAlert);
             }
-            else if (active && s.ApolloVirtualDisplay.DpiPercent <= 105)
+            else if (active && s.ApolloVirtualDisplay != null && s.ApolloVirtualDisplay.DpiPercent <= 105)
             {
                 ShowAlert(Strings.T("alert_dpi"), Strings.T("alert_dpi_btn"), () => ApolloController.OpenWindowsDisplaySettings());
             }
@@ -1338,7 +1370,9 @@ namespace TetherDisplay.UI
             }
 
             string tip = active
-                ? string.Format("TetherDisplay - {0}x{1} {2}Hz", s.ApolloVirtualDisplay.Width, s.ApolloVirtualDisplay.Height, s.ApolloVirtualDisplay.RefreshRateHz)
+                ? (s.ApolloVirtualDisplay != null
+                    ? string.Format("TetherDisplay - {0}x{1} {2}Hz", s.ApolloVirtualDisplay.Width, s.ApolloVirtualDisplay.Height, s.ApolloVirtualDisplay.RefreshRateHz)
+                    : "TetherDisplay - " + (s.IsApolloCloned ? Strings.T("status_connected_cloned") : Strings.T("status_connected_attached")))
                 : (s.UsbNetwork.Found ? "TetherDisplay - " + s.UsbNetwork.IpAddress : "TetherDisplay");
             _tray.UpdateState(canStop, hasWarning, tip, _settings.WatchdogEnabled, adbOn);
 
@@ -1644,20 +1678,52 @@ namespace TetherDisplay.UI
 
         private async Task OnExtendDisplayClickedAsync()
         {
+            if (_isExtending) return;
+            _isExtending = true;
             _wizExtendBtn.IsEnabled = false;
             try
             {
                 DisplayLayoutSnapshot prevSnap = null;
                 var res = await Task.Run(() => DisplayMonitor.TryExtendApolloDisplay(out prevSnap));
+                if (_exitAfterExtend)
+                {
+                    if (prevSnap != null)
+                    {
+                        var rev = DisplayMonitor.RestoreDisplaySnapshot(prevSnap);
+                        if (!rev.Success)
+                        {
+                            _exitAfterExtend = false;
+                            _pendingDisplaySnapshot = prevSnap;
+                            _keepRevertText.Text = (Strings.CurrentLang == "tr"
+                                ? "Geri yükleme başarısız — tekrar deneyin: "
+                                : "Restore failed — retry: ") + rev.Message;
+                            _keepRevertBanner.Visibility = Visibility.Visible;
+                            AppendLog("[WARN] " + rev.Message);
+                            return;
+                        }
+                    }
+                    _isExtending = false;
+                    ExitApplication();
+                    return;
+                }
                 AppendLog((res.Success ? "[OK] " : "[WARN] ") + res.Message);
-                if (res.Success && prevSnap != null)
+                if (prevSnap != null)
                 {
                     _pendingDisplaySnapshot = prevSnap;
-                    _extendDeadlineUtc = DateTime.UtcNow.AddSeconds(15);
-                    _extendCountdownSec = 15;
-                    _keepRevertText.Text = Strings.F("wiz_keep_fmt", _extendCountdownSec);
+                    if (res.Success)
+                    {
+                        _extendDeadlineUtc = DateTime.UtcNow.AddSeconds(15);
+                        _extendCountdownSec = 15;
+                        _keepRevertText.Text = Strings.F("wiz_keep_fmt", _extendCountdownSec);
+                        _extendConfirmTimer.Start();
+                    }
+                    else
+                    {
+                        _keepRevertText.Text = (Strings.CurrentLang == "tr"
+                            ? "Geri yükleme başarısız — tekrar deneyin: "
+                            : "Restore failed — retry: ") + res.Message;
+                    }
                     _keepRevertBanner.Visibility = Visibility.Visible;
-                    _extendConfirmTimer.Start();
                 }
             }
             catch (Exception ex)
@@ -1666,7 +1732,13 @@ namespace TetherDisplay.UI
             }
             finally
             {
+                _isExtending = false;
                 _wizExtendBtn.IsEnabled = true;
+            }
+            if (_exitAfterExtend)
+            {
+                ExitApplication();
+                return;
             }
             await RefreshStatusAsync();
         }
@@ -1775,7 +1847,7 @@ namespace TetherDisplay.UI
                     {
                         await Task.Delay(500);
                         var check = await Task.Run(() => CaptureSnapshot(false));
-                        if (check.ApolloVirtualDisplay == null && !check.IsSessionVerified)
+                        if (check.CcdQuerySucceeded && !check.HasApolloVirtualDisplay && !check.IsSessionVerified)
                         {
                             cleared = true;
                             break;

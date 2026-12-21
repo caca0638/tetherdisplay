@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.3.4
+
+- Recognized Apollo targets in Windows Clone mode so the setup wizard can offer Extend and the connector can verify the stream.
+- Rejected stalled USB links and unusable IPv4 addresses in the PowerShell connector and preserved legacy settings during migration.
+- Reused verified cache files published concurrently and saved ApolloService recovery settings for revert when the existing policy could be read.
+- Documented the USB link reset, link-speed diagnostics, and troubleshooting for repeated adapter resets.
+
 ## v3.3.3
 
 - Added a USB link reset that restarts only the selected tethering adapter and checks for a positive link speed and usable IPv4 address before reporting success.

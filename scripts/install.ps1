@@ -216,6 +216,64 @@ function New-MachineBackup {
     }
 }
 
+function ConvertFrom-ApolloRecoveryOutput([string]$text) {
+    $reset = [regex]::Match($text, '(?m)^\s*RESET_PERIOD \(in seconds\)[ \t]*:[ \t]*(\d+)[ \t]*\r?$')
+    $actions = [regex]::Match($text, '(?m)^[ \t]*FAILURE_ACTIONS[ \t]*:[ \t]*([^\r\n]*(?:\r?\n[^\r\n]*)*)\z')
+    [uint32]$resetPeriod = 0
+    if (-not $reset.Success -or -not $actions.Success -or
+        -not [uint32]::TryParse($reset.Groups[1].Value, [ref]$resetPeriod)) { return $null }
+
+    $actionText = $actions.Groups[1].Value.Trim()
+    $specs = @()
+    if ($actionText -and $actionText -ne "NONE") {
+        foreach ($line in ($actionText -split '\r?\n')) {
+            if ($line -notmatch '^\s*(RESTART|REBOOT|RUN PROCESS) -- Delay = (\d+) milliseconds\.\s*$') { return $null }
+            $action = if ($Matches[1] -eq "RUN PROCESS") { "run" } else { $Matches[1].ToLowerInvariant() }
+            [uint32]$delay = 0
+            if (-not [uint32]::TryParse($Matches[2], [ref]$delay)) { return $null }
+            $specs += "$action/$delay"
+        }
+    }
+    if ($specs.Count -gt 3) { return $null }
+    return [PSCustomObject]@{ ResetPeriod = $resetPeriod; Actions = $specs -join "/" }
+}
+
+function Save-ApolloRecovery($backup) {
+    if ($backup.ApolloRecovery) { return $true }
+    try {
+        $output = sc.exe qfailure ApolloService 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Could not query the existing ApolloService recovery policy." }
+        $policy = ConvertFrom-ApolloRecoveryOutput ($output -join "`n")
+        if (-not $policy) { throw "The existing ApolloService recovery policy could not be parsed." }
+        $backup | Add-Member -NotePropertyName "ApolloRecovery" -NotePropertyValue $policy -Force
+        Write-JsonFile $machineBackup $backup
+        return $true
+    } catch {
+        $backup.PSObject.Properties.Remove("ApolloRecovery")
+        Write-Warning "$($_.Exception.Message) The recovery policy was left unchanged."
+        return $false
+    }
+}
+
+function Restore-ApolloRecovery($policy) {
+    [uint32]$resetPeriod = 0
+    $actions = $policy.Actions
+    if (-not [uint32]::TryParse([string]$policy.ResetPeriod, [ref]$resetPeriod) -or
+        $actions -isnot [string] -or
+        ($actions -ne "" -and $actions -cnotmatch '\A(?:restart|reboot|run)/[0-9]+(?:/(?:restart|reboot|run)/[0-9]+){0,2}\z')) {
+        throw "The saved ApolloService recovery policy is invalid."
+    }
+    if ($actions) {
+        sc.exe failure ApolloService reset= $resetPeriod actions= $actions | Out-Null
+        $exitCode = $LASTEXITCODE
+    } else {
+        # Pass an explicit empty argument, which Windows PowerShell drops in direct native calls.
+        $proc = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) "sc.exe") -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop -ArgumentList "failure ApolloService reset= $resetPeriod actions= `"`""
+        $exitCode = $proc.ExitCode
+    }
+    if ($exitCode -ne 0) { throw "Could not restore ApolloService recovery policy (exit $exitCode)." }
+}
+
 function Set-TetherDisplayProfileCover($profile, [string]$coverPath) {
     $currentCover = [string]$profile.'image-path'
     if ([string]::IsNullOrWhiteSpace($currentCover) -or $currentCover.Trim() -ieq "desktop.png") {
@@ -853,6 +911,16 @@ if ($RevertAll) {
         Add-StepResult $failedSteps "ApolloConfig" $_.Exception.Message
     }
 
+    if ($backup.ApolloRecovery) {
+        try {
+            Restore-ApolloRecovery $backup.ApolloRecovery
+            Add-StepResult $completedSteps "ApolloService" "Restored ApolloService recovery policy"
+        } catch {
+            Write-Warning $_.Exception.Message
+            Add-StepResult $failedSteps "ApolloService" $_.Exception.Message
+        }
+    }
+
     # 5. Restore HKCU (if running directly as admin in same user context)
     if (-not $SkipUserPrefs) {
         try {
@@ -1138,12 +1206,16 @@ try {
 Write-Host "`n[6/7] Configuring ApolloService recovery and restarting..." -ForegroundColor Yellow
 try {
     if ($apolloReady) {
-        sc.exe failure ApolloService reset= 60 actions= restart/2000/restart/2000/restart/5000 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "sc.exe failed to configure ApolloService recovery (exit $LASTEXITCODE)." }
+        $serviceDetail = "Running with its existing recovery policy"
+        if (Save-ApolloRecovery $existingBackup) {
+            sc.exe failure ApolloService reset= 60 actions= restart/2000/restart/2000/restart/5000 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "sc.exe failed to configure ApolloService recovery (exit $LASTEXITCODE)." }
+            $serviceDetail = "Running with 2s crash recovery"
+        }
         Restart-Service -Name "ApolloService" -Force -ErrorAction Stop
         (Get-Service -Name "ApolloService" -ErrorAction Stop).WaitForStatus("Running", [TimeSpan]::FromSeconds(20))
-        Write-Host "[OK] ApolloService -> Running (2s auto-restart configured)." -ForegroundColor Green
-        Add-StepResult $completedSteps "ApolloService" "Running with 2s crash recovery"
+        Write-Host "[OK] ApolloService -> $serviceDetail." -ForegroundColor Green
+        Add-StepResult $completedSteps "ApolloService" $serviceDetail
     } else {
         Add-StepResult $skippedSteps "ApolloService" "ApolloService not installed"
     }

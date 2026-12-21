@@ -275,14 +275,24 @@ namespace TetherDisplay.Core
             summaries = new List<CcdPathSummary>();
             try
             {
-                uint pathCount, modeCount;
-                int err = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out pathCount, out modeCount);
-                if (err != 0 || pathCount == 0) return false;
+                DISPLAYCONFIG_PATH_INFO[] paths = null;
+                uint pathCount = 0;
+                bool queried = false;
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    uint modeCount;
+                    int err = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out pathCount, out modeCount);
+                    if (err != 0 || pathCount == 0) return false;
 
-                var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
-                var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
-                err = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
-                if (err != 0) return false;
+                    paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+                    var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+                    err = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+                    if (err == ERROR_INSUFFICIENT_BUFFER) continue;
+                    if (err != 0) return false;
+                    queried = true;
+                    break;
+                }
+                if (!queried || paths == null) return false;
 
                 var vdaTokens = new List<string>();
                 foreach (string instanceId in ApolloController.GetSudoVdaInstanceIds())
@@ -364,6 +374,28 @@ namespace TetherDisplay.Core
             return TryGetActiveCcdPaths(out summaries) ? summaries : new List<CcdPathSummary>();
         }
 
+        public static bool HasSharedApolloCcdSource(List<CcdPathSummary> activePaths)
+        {
+            if (activePaths == null || activePaths.Count == 0) return false;
+            var apolloPaths = activePaths.Where(p => p != null && p.IsApolloTarget).ToList();
+            var physPaths = activePaths.Where(p => p != null && !p.IsApolloTarget).ToList();
+            if (apolloPaths.Count == 0 || physPaths.Count == 0) return false;
+
+            foreach (var ap in apolloPaths)
+            {
+                foreach (var ph in physPaths)
+                {
+                    if (ap.SourceAdapterLow == ph.SourceAdapterLow &&
+                        ap.SourceAdapterHigh == ph.SourceAdapterHigh &&
+                        ap.SourceId == ph.SourceId)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         public static bool HasIndependentApolloCcdSource(List<CcdPathSummary> activePaths)
         {
             if (activePaths == null || activePaths.Count == 0) return false;
@@ -407,27 +439,34 @@ namespace TetherDisplay.Core
             return true;
         }
 
+        private const int ERROR_INSUFFICIENT_BUFFER = 122;
+
         private static DisplayLayoutSnapshot CaptureActiveSnapshot(List<DisplayInfo> currentDisplays, DisplayTopology currentTopology)
         {
-            uint pathCount, modeCount;
-            int err = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out pathCount, out modeCount);
-            if (err != 0) return null;
-
-            var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
-            var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
-            err = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
-            if (err != 0) return null;
-
-            Array.Resize(ref paths, (int)pathCount);
-            Array.Resize(ref modes, (int)modeCount);
-
-            return new DisplayLayoutSnapshot
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                Paths = paths,
-                Modes = modes,
-                Displays = currentDisplays != null ? new List<DisplayInfo>(currentDisplays) : new List<DisplayInfo>(),
-                Topology = currentTopology
-            };
+                uint pathCount, modeCount;
+                int err = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out pathCount, out modeCount);
+                if (err != 0) return null;
+
+                var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+                var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+                err = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+                if (err == ERROR_INSUFFICIENT_BUFFER) continue;
+                if (err != 0) return null;
+
+                Array.Resize(ref paths, (int)pathCount);
+                Array.Resize(ref modes, (int)modeCount);
+
+                return new DisplayLayoutSnapshot
+                {
+                    Paths = paths,
+                    Modes = modes,
+                    Displays = currentDisplays != null ? new List<DisplayInfo>(currentDisplays) : new List<DisplayInfo>(),
+                    Topology = currentTopology
+                };
+            }
+            return null;
         }
 
         public static ActionResult RestoreDisplaySnapshot(DisplayLayoutSnapshot snapshot)
@@ -563,6 +602,11 @@ namespace TetherDisplay.Core
             if (!verified)
             {
                 ActionResult revert = RestoreDisplaySnapshot(snap);
+                if (!revert.Success)
+                {
+                    // Return the snapshot so the UI can keep the app open and let the user retry restore.
+                    previousSnapshot = snap;
+                }
                 return new ActionResult
                 {
                     Success = false,

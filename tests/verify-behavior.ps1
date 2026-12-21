@@ -14,7 +14,9 @@ $names = @("Test-RecordedAdapter", "Get-AdapterIPv4", "Get-AdapterDefaultRoutes"
     "Save-ApolloOriginals", "Write-AtomicTextFile", "Write-JsonFile", "New-MachineBackup",
     "Select-TargetUsbAdapter", "Save-UsbAdapterBackup", "Test-UsableUsbIPv4Address", "Wait-UsbDhcpLease", "Invoke-UsbDhcpSwitch",
     "Wait-UsbLinkReady", "Invoke-UsbLinkReset",
-    "Add-StepResult", "Save-RunReport", "Set-TetherDisplayProfileCover")
+    "Add-StepResult", "Save-RunReport", "Set-TetherDisplayProfileCover",
+    "Save-SettingKey", "Test-UsbLinkStalled", "Get-ValidUsbIp",
+    "ConvertFrom-ApolloRecoveryOutput", "Save-ApolloRecovery", "Restore-ApolloRecovery")
 $definitions = foreach ($file in $install, $connect) {
     $parseErrors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$parseErrors)
@@ -224,6 +226,81 @@ Assert-Behavior (-not (Test-RecordedAdapter $adapter ([PSCustomObject]@{ Name = 
     }
 }
 
+& {
+    $fixtureDir = Join-Path ([IO.Path]::GetTempPath()) ("tetherdisplay-settings-" + [guid]::NewGuid())
+    [void][IO.Directory]::CreateDirectory($fixtureDir)
+    $settingsDir = Join-Path $fixtureDir "TetherDisplay"
+    $settingsPath = Join-Path $settingsDir "settings.ini"
+    $legacySettingsPath = Join-Path $fixtureDir "legacy-settings.ini"
+    try {
+        $legacyLines = [string[]]@("Language=tr", "AutoAdbEnabled=true", "SelectedDeviceSerial=fixture-device",
+            "WatchdogEnabled=true", "CustomKey=preserve", "LastSyncedTarget=old")
+        [IO.File]::WriteAllLines($legacySettingsPath, $legacyLines)
+        Save-SettingKey "LastSyncedTarget" "first"
+        $lines = [IO.File]::ReadAllLines($settingsPath)
+        Assert-Behavior (($lines -join "`n") -ceq (($legacyLines[0..4] + "LastSyncedTarget=first") -join "`n")) "CLI migration keeps every legacy setting while updating the sync target"
+        [IO.File]::AppendAllText($settingsPath, "CurrentOnly=yes" + [Environment]::NewLine)
+        Save-SettingKey "LastSyncedTarget" "second"
+        $lines = [IO.File]::ReadAllLines($settingsPath)
+        Assert-Behavior (($lines -join "`n") -ceq (($legacyLines[0..4] + "LastSyncedTarget=second" + "CurrentOnly=yes") -join "`n")) "Later CLI updates atomically merge into the current settings"
+        Assert-Behavior (([IO.File]::ReadAllLines($legacySettingsPath) -join "`n") -ceq ($legacyLines -join "`n")) "CLI migration preserves the legacy file"
+    } finally {
+        [IO.File]::Delete($settingsPath)
+        [IO.File]::Delete($legacySettingsPath)
+        [IO.Directory]::Delete($settingsDir)
+        [IO.Directory]::Delete($fixtureDir)
+    }
+}
+
+& {
+    function Get-NetIPAddress {
+        [CmdletBinding()] param($InterfaceIndex, $AddressFamily)
+        [PSCustomObject]@{ IPAddress = "192.0.2.11"; AddressState = "Tentative" }
+        [PSCustomObject]@{ IPAddress = "169.254.10.11"; AddressState = "Preferred" }
+        [PSCustomObject]@{ IPAddress = "192.0.2.42"; AddressState = "Preferred" }
+    }
+    $adapter = [PSCustomObject]@{ InterfaceIndex = 9; Speed = [uint64]0; LinkSpeed = "425.9 Mbps" }
+    Assert-Behavior ($null -eq (Get-ValidUsbIp $adapter)) "CLI rejects raw zero speed even with a retained IPv4 address"
+    $adapter.Speed = [uint64]425900000
+    Assert-Behavior ((Get-ValidUsbIp $adapter) -eq "192.0.2.42") "CLI chooses a Preferred non-APIPA IPv4 address"
+}
+
+$recoveryOutput = @'
+SERVICE_NAME: ApolloService
+        RESET_PERIOD (in seconds)    : 60
+        REBOOT_MESSAGE               :
+        COMMAND_LINE                 :
+        FAILURE_ACTIONS              : RESTART -- Delay = 2000 milliseconds.
+                                       RUN PROCESS -- Delay = 5000 milliseconds.
+'@
+$recovery = ConvertFrom-ApolloRecoveryOutput $recoveryOutput
+Assert-Behavior ($recovery.ResetPeriod -eq 60 -and $recovery.Actions -ceq "restart/2000/run/5000") "Apollo recovery backup retains the action sequence and delays"
+$recovery = ConvertFrom-ApolloRecoveryOutput "RESET_PERIOD (in seconds) : 0`nFAILURE_ACTIONS :"
+Assert-Behavior ($null -ne $recovery -and $recovery.Actions -ceq "") "Apollo recovery backup distinguishes an empty action list from a parse failure"
+Assert-Behavior ($null -eq (ConvertFrom-ApolloRecoveryOutput ($recoveryOutput -replace 'FAILURE_ACTIONS', 'LOCALIZED_LABEL'))) "An unrecognized recovery policy is left unchanged"
+
+& {
+    $commands = New-Object 'System.Collections.Generic.List[string]'
+    $writes = New-Object 'System.Collections.Generic.List[string]'
+    $queryOutput = $recoveryOutput
+    function sc.exe {
+        $commands.Add(($args -join " "))
+        $global:LASTEXITCODE = 0
+        if ($args[0] -eq "qfailure") { $queryOutput }
+    }
+    function Write-JsonFile($path, $state) { $writes.Add(($state | ConvertTo-Json -Compress)) }
+    $machineBackup = "fixture-backup.json"
+    $backup = New-MachineBackup
+    Assert-Behavior ((Save-ApolloRecovery $backup) -and $writes.Count -eq 1 -and $backup.ApolloRecovery.ResetPeriod -eq 60) "Install saves Apollo recovery in a backup without the new field"
+    $queryOutput = $recoveryOutput -replace ':s+60', ': 30'
+    Assert-Behavior ((Save-ApolloRecovery $backup) -and $commands.Count -eq 1 -and $backup.ApolloRecovery.ResetPeriod -eq 60) "Repeated repairs keep the original Apollo recovery policy"
+    Restore-ApolloRecovery $backup.ApolloRecovery
+    Assert-Behavior ($commands[1] -ceq "failure ApolloService reset= 60 actions= restart/2000/run/5000") "Revert restores the recorded Apollo recovery policy"
+    $queryOutput = $recoveryOutput -replace 'FAILURE_ACTIONS', 'LOCALIZED_LABEL'
+    $backup = New-MachineBackup
+    Assert-Behavior (-not (Save-ApolloRecovery $backup) -and $writes.Count -eq 1 -and -not $backup.PSObject.Properties["ApolloRecovery"]) "An unparseable service policy is left untouched"
+}
+
 if (-not $PowerShellOnly) {
     Assert-Behavior ([TetherDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.254.0", "192.0.3.6", 23)) "Subnet selection supports a /23 across different third octets"
     Assert-Behavior (-not [TetherDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.255.0", "192.0.2.130", 25)) "Subnet selection rejects addresses outside the phone's /25"
@@ -280,15 +357,25 @@ if (-not $PowerShellOnly) {
         SourceAdapterLow = [uint32]10; SourceAdapterHigh = -2; SourceId = [uint32]1; IsApolloTarget = $true
     }
     $activePaths = New-Object 'System.Collections.Generic.List[TetherDisplay.Core.CcdPathSummary]'
+    Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::CanAttemptExtend($null, $null, $null) -and
+        -not [TetherDisplay.Core.DisplayMonitor]::CanAttemptExtend($null, $null, $activePaths)) "Extend rejects unavailable or empty CCD paths without GDI displays"
+    Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::HasSharedApolloCcdSource($activePaths)) "An empty CCD path list is not Clone"
     $activePaths.Add($physicalPath)
     Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "Physical-only CCD paths cannot confirm Extend"
+    Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::HasSharedApolloCcdSource($activePaths) -and
+        -not [TetherDisplay.Core.DisplayMonitor]::CanAttemptExtend($null, $null, $activePaths)) "Physical-only CCD paths cannot confirm Clone or enable Extend"
     $activePaths.Clear()
     $activePaths.Add($apolloPath)
     Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "Apollo-only CCD paths cannot confirm Extend"
+    Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::HasSharedApolloCcdSource($activePaths) -and
+        -not [TetherDisplay.Core.DisplayMonitor]::CanAttemptExtend($null, $null, $activePaths)) "Apollo-only CCD paths cannot confirm Clone or enable Extend"
     $activePaths.Add($physicalPath)
     Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "Apollo cannot share a physical display's CCD source"
+    Assert-Behavior ([TetherDisplay.Core.DisplayMonitor]::HasSharedApolloCcdSource($activePaths) -and
+        [TetherDisplay.Core.DisplayMonitor]::CanAttemptExtend($null, $null, $activePaths)) "A CCD-only Clone enables Extend despite absent GDI displays"
     $apolloPath.SourceId = [uint32]2
     Assert-Behavior ([TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "Distinct source IDs on one adapter confirm independence"
+    Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::HasSharedApolloCcdSource($activePaths)) "Distinct CCD source IDs cannot confirm Clone"
     $apolloPath.SourceId = $physicalPath.SourceId
     $apolloPath.SourceAdapterHigh = -1
     Assert-Behavior ([TetherDisplay.Core.DisplayMonitor]::HasIndependentApolloCcdSource($activePaths)) "The high part of the adapter LUID distinguishes CCD sources"
@@ -358,6 +445,23 @@ if (-not $PowerShellOnly) {
         $snapshot, "9.8.7", "Windows 11 26100", "Partial", [string[]]@("ApolloDriver", $privateStep), $true)
     Assert-Behavior ($reportWithUnknownStep.IndexOf($privateStep, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and
         $reportWithUnknownStep -match '(?m)^LastInstallReport: Status=Partial, FailedSteps=ApolloDriver,Unknown\r?$') "Diagnostics replace unknown private step names with Unknown"
+
+    $snapshot.ApolloVirtualDisplay = $null
+    $snapshot.HasIndependentCcdSource = $false
+    $snapshot.HasApolloCcdTarget = $true
+    $snapshot.IsApolloCloned = $true
+    $snapshot.Topology = $clone
+    $apolloStatus.HasActiveStreamSession = $true
+    Assert-Behavior ($snapshot.HasApolloVirtualDisplay -and $snapshot.IsAndroidSessionActive -and -not $snapshot.IsStaleVirtualDisplay) "A verified CCD-only Clone counts as an active session"
+    $apolloStatus.HasActiveStreamSession = $false
+    Assert-Behavior ($snapshot.HasApolloVirtualDisplay -and -not $snapshot.IsAndroidSessionActive -and $snapshot.IsStaleVirtualDisplay) "A CCD-only Clone without a verified stream counts as stale"
+    $report = [TetherDisplay.Core.ApolloController]::BuildSafeDiagnosticsReport($snapshot, "3.3.4", "Windows 11", "", $null, $true)
+    Assert-Behavior ($report -match '(?m)^Display: Topology=Clone, ApolloVirtual=Cloned,') "Diagnostics identify an Apollo Clone without a GDI display"
+    $snapshot.IsApolloCloned = $false
+    $report = [TetherDisplay.Core.ApolloController]::BuildSafeDiagnosticsReport($snapshot, "3.3.4", "Windows 11", "", $null, $true)
+    Assert-Behavior ($report -match '(?m)^Display: [^\r\n]*ApolloVirtual=Attached,') "Diagnostics distinguish a CCD-only attached target from Clone"
+    $snapshot.HasApolloCcdTarget = $false
+    Assert-Behavior (-not $snapshot.HasApolloVirtualDisplay -and -not $snapshot.IsStaleVirtualDisplay) "Removing the last CCD Apollo target clears display presence"
 }
 
 # These test commands shadow network cmdlets. The restore test never touches an adapter.
@@ -426,6 +530,25 @@ if (-not $PowerShellOnly) {
 }
 
 . (Join-Path $root "scripts\dependencies.ps1")
+$publishDir = Join-Path ([IO.Path]::GetTempPath()) ("tetherdisplay-publish-" + [guid]::NewGuid())
+[void][IO.Directory]::CreateDirectory($publishDir)
+$publishTemp = Join-Path $publishDir "download.tmp"
+$publishDest = Join-Path $publishDir "cached.bin"
+try {
+    [IO.File]::WriteAllText($publishTemp, "verified fixture")
+    $expectedHash = (Get-FileHash -LiteralPath $publishTemp).Hash
+    [IO.File]::Copy($publishTemp, $publishDest)
+    Publish-VerifiedDependencyFile $publishTemp $publishDest $expectedHash
+    Assert-Behavior ([IO.File]::Exists($publishTemp) -and (Get-FileHash -LiteralPath $publishDest).Hash -eq $expectedHash) "Concurrent publish accepts an identical winner"
+    [IO.File]::WriteAllText($publishDest, "different fixture")
+    $rejected = $false
+    try { Publish-VerifiedDependencyFile $publishTemp $publishDest $expectedHash } catch [IO.IOException] { $rejected = $true }
+    Assert-Behavior ($rejected -and [IO.File]::ReadAllText($publishDest) -ceq "different fixture") "Concurrent publish rejects a mismatched winner without overwriting it"
+} finally {
+    [IO.File]::Delete($publishTemp)
+    [IO.File]::Delete($publishDest)
+    [IO.Directory]::Delete($publishDir)
+}
 $rootDir = $root
 $managedDownloads = Get-ManagedDownloadsDir
 $expectedDownloads = Join-Path (Join-Path $env:LOCALAPPDATA "TetherDisplay") "downloads"

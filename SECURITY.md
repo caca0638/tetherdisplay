@@ -50,6 +50,7 @@ Only when you explicitly enable **"Full Auto (ADB)"** does the app run local `ad
 ## 3. UAC Scope & LAN Stream Encryption
 * **Daily usage requires zero Administrator privileges.**
 * UAC is requested for `TetherDisplay-Setup.exe`, **Install & Repair**, **Revert / Reset All Settings**, and **Switch to DHCP**. The DHCP action requires an explicitly named USB tethering adapter. It saves that adapter's previous settings, enables IPv4 DHCP and sets its IPv4 interface metric to `9999`. Apollo, USB power and HKCU settings are outside its scope. If Windows has no usable lease after the check, DHCP stays enabled and the wizard asks you to toggle USB tethering on the phone. [Install script](scripts/install.ps1)
+* **Reset USB Link** also requests UAC. The network-only `install.ps1 -ResetUsbLink -AdapterName <name> -NoPause` command restarts only the named, verified USB tethering adapter and checks for positive link speed and a usable IPv4 address. The reset leaves the adapter's DHCP settings, install backup, Apollo, USB power settings, and HKCU preferences intact. [Install script](scripts/install.ps1)
 * **LAN Encryption (`lan_encryption_mode = 1`):** Apollo's `lan_encryption_mode = 1` enables LAN stream encryption **depending on client support** (encrypted when supported by the client such as modern Artemis/Moonlight; falls back if unsupported). Pass `-LegacyUnencrypted` to `install.ps1` (`lan_encryption_mode = 0`) only if an older Android client fails to connect.
 
 ## 4. CI Build Integrity & SHA-256 Verification
@@ -77,7 +78,7 @@ Power backups created by older versions lack the original power plan GUID. To re
 
 ## 6. Sharing Diagnostics
 
-**Copy Diagnostics** copies a local summary on request. It includes SudoVDA and display status, the USB interface metric, ADB status and device count, and known install-step identifiers. It omits device serials, IP addresses, hostnames, user paths, PINs and raw logs. Review the summary before posting it publicly.
+**Copy Diagnostics** copies a local summary on request. It includes SudoVDA and display status, USB link speed in Mbps (`LinkSpeedMbps`), the USB interface metric, ADB status and device count, and known install-step identifiers. It omits device serials, IP addresses, hostnames, user paths, PINs and raw logs. Review the summary before posting it publicly.
 
 ---
 
