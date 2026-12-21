@@ -41,6 +41,7 @@ namespace TetherDisplay.Core
         public List<ConfigChangeEntry> Changes { get; set; }
         public List<string> PreservedCustomKeys { get; set; }
         public string AppsSummary { get; set; }
+        public string SystemSummary { get; set; }
 
         public bool HasPendingChanges
         {
@@ -55,6 +56,7 @@ namespace TetherDisplay.Core
             Changes = new List<ConfigChangeEntry>();
             PreservedCustomKeys = new List<string>();
             AppsSummary = "";
+            SystemSummary = "";
         }
 
         public string FormatReport()
@@ -101,6 +103,10 @@ namespace TetherDisplay.Core
             sb.AppendLine();
             sb.AppendLine(Strings.T("rep_sec_apps"));
             sb.AppendLine("  " + (string.IsNullOrEmpty(AppsSummary) ? Strings.T("rep_apps_missing") : AppsSummary));
+
+            sb.AppendLine();
+            sb.AppendLine(Strings.T("rep_sec_system"));
+            sb.AppendLine("  " + (string.IsNullOrEmpty(SystemSummary) ? Strings.T("rep_sys_summary") : SystemSummary));
             return sb.ToString().TrimEnd();
         }
     }
@@ -287,6 +293,7 @@ namespace TetherDisplay.Core
             preview.PreservedCustomKeys.Sort(StringComparer.OrdinalIgnoreCase);
 
             preview.AppsSummary = BuildAppsSummary(appsJsonContent);
+            preview.SystemSummary = Strings.T("rep_sys_summary");
             return preview;
         }
 

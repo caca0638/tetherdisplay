@@ -960,11 +960,115 @@ namespace TetherDisplay.Core
 
             sb.AppendLine("ManifestPresent: " + manifestPresent);
 
+            var diagTopic = TroubleshootingGuide.Resolve(snapshot, false);
+            sb.AppendLine("LikelyIssue: " + diagTopic.TopicId + " - " + diagTopic.LikelyIssue);
+            sb.AppendLine("RecommendedAction: " + diagTopic.RecommendedAction);
+
             string safeStatus = AllowListReportStatus(lastReportStatus);
             string[] allowedSteps = AllowListFailedStepNames(lastFailedSteps);
             string safeSteps = allowedSteps.Length > 0 ? string.Join(",", allowedSteps) : "None";
             sb.Append("LastInstallReport: Status=" + safeStatus + ", FailedSteps=" + safeSteps);
             return sb.ToString();
+        }
+
+        public static RecoveryStatusInfo InspectRecoveryStatus()
+        {
+            string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string machinePath = Path.Combine(programData, "TetherDisplay", "install-backup.json");
+            if (!File.Exists(machinePath))
+            {
+                string legacy = Path.Combine(programData, "AndroidUsbDisplay", "install-backup.json");
+                if (File.Exists(legacy)) machinePath = legacy;
+            }
+            string userPath = Path.Combine(localAppData, "TetherDisplay", "user-backup.json");
+            if (!File.Exists(userPath))
+            {
+                string legacyUser = Path.Combine(localAppData, "AndroidUsbDisplay", "user-backup.json");
+                if (File.Exists(legacyUser)) userPath = legacyUser;
+            }
+            return InspectRecoveryStatus(machinePath, userPath, LastReportPath);
+        }
+
+        public static RecoveryStatusInfo InspectRecoveryStatus(string machineBackupPath, string userBackupPath, string reportPath)
+        {
+            var info = new RecoveryStatusInfo();
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(machineBackupPath) && File.Exists(machineBackupPath))
+                {
+                    info.HasMachineBackup = true;
+                    string raw = File.ReadAllText(machineBackupPath, Encoding.UTF8);
+                    var m = Regex.Match(raw, @"""CapturedAt""\s*:\s*""([^""]+)""");
+                    if (m.Success) info.BackupCapturedAt = m.Groups[1].Value;
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(userBackupPath) && File.Exists(userBackupPath))
+                {
+                    info.HasUserBackup = true;
+                    if (string.IsNullOrEmpty(info.BackupCapturedAt))
+                    {
+                        string raw = File.ReadAllText(userBackupPath, Encoding.UTF8);
+                        var m = Regex.Match(raw, @"""CapturedAt""\s*:\s*""([^""]+)""");
+                        if (m.Success) info.BackupCapturedAt = m.Groups[1].Value;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(reportPath) && File.Exists(reportPath))
+                {
+                    var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+                    var report = serializer.Deserialize<RunReport>(File.ReadAllText(reportPath, Encoding.UTF8));
+                    if (report != null)
+                    {
+                        info.LastReportStatus = AllowListReportStatus(report.Status);
+                        if (report.FailedSteps != null && report.FailedSteps.Length > 0)
+                        {
+                            var rawNames = new List<string>();
+                            foreach (var step in report.FailedSteps)
+                            {
+                                if (step != null && !string.IsNullOrWhiteSpace(step.Step))
+                                    rawNames.Add(step.Step);
+                            }
+                            info.LastFailedSteps = AllowListFailedStepNames(rawNames);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return info;
+        }
+
+        public static string GetApolloConfigFolder()
+        {
+            return ApolloConfigDir;
+        }
+
+        public static string GetTetherDisplayDataFolder()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TetherDisplay");
+        }
+
+        public static bool OpenFolderInExplorer(string folderPath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath)) return false;
+                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + folderPath + "\"") { UseShellExecute = true });
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static void OpenWindowsDisplaySettings()

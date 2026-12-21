@@ -47,6 +47,14 @@ Hata bildirimi için **Teşhis Kopyala** ile sürücü durumunu, ekran topolojis
 
 ---
 
+## Sorun giderme ve kurtarma (v3.5.0)
+
+Çevrimdışı yardım, bağlantı durumuna göre olası nedeni ve bir sonraki adımı gösterir. Kopyaladığınız tanılama raporunda da bu öneriler yer alır. İlk bağlantıdaki ipucunu izleyerek etkin pencereyi **Win + Shift + Sol/Sağ Ok** ile genişletilmiş ekrana taşıyabilirsiniz.
+
+Kurtarma bölümünde mevcut yedekleri ve son kurulum sonucunu kontrol edin. Uygulamayı kaldırırken **Evet** seçeneği Windows ve Apollo ayarlarını yedekten geri yükler. Bu işlem daha sonra yaptığınız değişikliklerin üzerine yazabilir. **Hayır** seçeneği mevcut ayarları korur. Her iki durumda da yedekler saklanır. Sessiz kaldırmada geri yükleme yapılmaz.
+
+Geri yükleme başarısız olursa kaldırma işlemi devam eder. TetherDisplay’i yeniden kurun, gerekirse ilk kurulumda kullandığınız USB bağdaştırıcısını yeniden bağlayın ve ayarları geri yüklemeyi tekrar deneyin.
+
 ## Gelişmiş ayarlar (v3.4.0)
 
 Değişiklikleri uygulamadan önce Apollo yapılandırmasının önizlemesini inceleyin. Hangi ayarların değişeceğini ve hangi özel anahtarların korunacağını görebilirsiniz. Genişletilen ekranı ana ekranın sağına, soluna, üstüne veya altına yerleştirebilirsiniz. Varsayılan konum sağ taraftır.

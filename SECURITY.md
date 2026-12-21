@@ -75,6 +75,11 @@ Unsigned open-source binaries can trigger Windows SmartScreen warnings. You have
 2. **Build locally from source:** Inspect `src/` and run `.\build.ps1` (or `Start-TetherDisplay.bat`) to compile directly on your own machine using Windows' built-in `csc.exe`.
 
 ## 5. Stateful Revert
+
+Starting with v3.5.0, interactive uninstall asks before running the installed `scripts\install.ps1 -RevertAll -NoPause` with administrator privileges. Choosing **Yes** can overwrite changes made since the original backup. The uninstaller runs under the elevated account. If elevation requires another account, use the desktop app’s revert action before uninstalling to restore the signed-in user’s preferences.
+
+Choosing **No** or using silent uninstall skips restoration. Uninstall retains settings and backup files. If the script cannot start or reports failure, the uninstaller warns you and continues removing the app. Some settings may already have been restored. Reinstall to retry with the saved backups.
+
 Click **"Revert / Reset All Settings"** in the app (or run `.\scripts\install.ps1 -RevertAll`) to restore saved pre-install settings from `%ProgramData%\TetherDisplay\install-backup.json` and `%LOCALAPPDATA%\TetherDisplay\user-backup.json` (legacy `AndroidUsbDisplay` backups are read automatically when upgrading):
 * Saved USB adapter IP/DHCP, default routes, interface metrics, and network category. Setup preserves DNS configuration.
 * Windows USB Selective Suspend and USB hub power-management flags
@@ -86,6 +91,8 @@ Setup preserves existing IPv4 addresses and routes unless you request DHCP with 
 Power backups created by older versions lack the original power plan GUID. To restore those values, pass the original plan's GUID to `install.ps1 -RevertAll -LegacyPowerScheme`. The desktop app applies and restores HKCU preferences in the signed-in account after it validates the machine operation's report.
 
 ## 6. Sharing Diagnostics
+
+The `LikelyIssue` and `RecommendedAction` lines come from local troubleshooting guidance. They describe the detected state and suggested next step without copying raw diagnostic input.
 
 **Copy Diagnostics** copies a local summary on request. It includes SudoVDA and display status, USB link speed in Mbps (`LinkSpeedMbps`), the USB interface metric, ADB status and device count, and known install-step identifiers. It omits device serials, IP addresses, hostnames, user paths, PINs and raw logs. Review the summary before posting it publicly.
 

@@ -49,6 +49,14 @@ Use **Copy Diagnostics** to include driver health, display topology, USB stall s
 
 ---
 
+## Troubleshooting and recovery (v3.5.0)
+
+Offline help suggests a likely cause and the next step for the current connection. **Copy Diagnostics** includes both suggestions. After your first connection, follow the tip to move a window to the extended display with **Win + Shift + Left/Right Arrow**.
+
+Check recovery status for available backups and the last setup result. When uninstalling, choose **Yes** to restore the original Windows and Apollo settings before removing the app, or **No** to keep current settings. Restoring can overwrite later changes. Both choices keep the backups. Silent uninstall skips restoration.
+
+If restoration fails, removal continues. Reinstall TetherDisplay, reconnect the original USB adapter if needed, and retry **Revert / Reset All Settings**.
+
 ## Advanced settings (v3.4.0)
 
 Review the Apollo configuration preview before applying changes. It shows which settings will change and which custom keys will stay in place. Choose the side of the primary monitor where the extended display should appear. Right is the default.
@@ -108,6 +116,7 @@ tetherdisplay/
 │   │   ├── AppSettings.cs        # Local INI persistence, pinned serial & HKCU startup
 │   │   ├── Strings.cs            # Bilingual EN / TR localization
 │   │   ├── UiStateEvaluator.cs   # Wizard, alerts and window sizing
+│   │   ├── TroubleshootingGuide.cs # Offline guidance and first connection tips
 │   │   ├── ApolloConfigPlanner.cs # Configuration preview and installer options
 │   │   ├── SimulationScenarios.cs # Offline sample snapshots
 │   │   ├── Models.cs             # Display, network, ADB & session state models

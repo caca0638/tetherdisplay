@@ -583,6 +583,8 @@ if (-not $PowerShellOnly) {
         $usb.ActiveVpnName, $usb.AdapterName, $android.AdbPath, $usb.LastError, $android.LastAdbError,
         "secretuser", "SecretModel")
     Assert-Behavior (-not ($privateValues | Where-Object { $report.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 })) "Diagnostics exclude all seeded private values"
+    Assert-Behavior ($report -match '(?m)^LikelyIssue:[ \t]*\S' -and
+        $report -match '(?m)^RecommendedAction:[ \t]*\S') "Diagnostics include a likely issue and recommended action"
     Assert-Behavior ($report -match '(?m)^AppVersion: 9\.8\.7\r?$' -and
         $report -match '(?m)^OS: Windows 11 26100\r?$' -and
         $report -match '(?m)^Apollo: [^\r\n]*, LanEncryption=0\r?$' -and
@@ -715,6 +717,13 @@ Assert-Behavior ($managedDownloads -eq $expectedDownloads -and $managedDownloads
 $iss = Join-Path $root "installer\TetherDisplay.iss"
 Assert-Behavior (Test-Path -LiteralPath $iss -PathType Leaf) "The Inno Setup definition is present"
 $installerDefinition = Get-Content -LiteralPath $iss -Raw
+Assert-Behavior ($installerDefinition -match '(?m)^\[CustomMessages\]\r?$' -and
+    $installerDefinition -match '(?s)procedure CurUninstallStepChanged.*?usUninstall.*?if UninstallSilent\(\) then Exit;.*?MsgBox.*?IDYES.*?Exec\(.*?-RevertAll -NoPause.*?ewWaitUntilTerminated') "Silent removal skips the interactive restore prompt and script"
+foreach ($language in 'english','turkish') {
+    foreach ($messageKey in 'UninstallRevertPrompt','UninstallRevertFailed') {
+        Assert-Behavior ($installerDefinition -match "(?m)^$language\.$messageKey=\S") "Installer provides $language.$messageKey"
+    }
+}
 Assert-Behavior ($installerDefinition -match '(?m)^DefaultDirName=\{autopf\}\\TetherDisplay\r?$' -and
     $installerDefinition -match '(?m)^PrivilegesRequired=admin\r?$') "TetherDisplay installs under Program Files with administrator privileges"
 Assert-Behavior ($installerDefinition -match '(?m)^SetupIconFile=\.\.\\assets\\TetherDisplay\.ico\r?$') "The installer uses the shared TetherDisplay icon"
@@ -842,6 +851,27 @@ try {
 if ($PowerShellOnly) { return }
 
 & {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("td-recovery-" + [guid]::NewGuid().ToString("N"))
+    $machine = Join-Path $dir 'install-backup.json'
+    $userFile = Join-Path $dir 'user-backup.json'
+    $runReport = Join-Path $dir 'last-run-report.json'
+    [void][IO.Directory]::CreateDirectory($dir)
+    try {
+        $status = [TetherDisplay.Core.ApolloController]::InspectRecoveryStatus($machine, $userFile, $runReport)
+        Assert-Behavior ($null -ne $status -and -not $status.HasMachineBackup -and -not $status.HasUserBackup) "Empty recovery directory has no backups"
+        [IO.File]::WriteAllText($machine, '{"CapturedAt":"2026-01-02T03:04:05Z","Adapters":[],"Apollo":null}')
+        [IO.File]::WriteAllText($userFile, '{"CapturedAt":"2026-01-02T03:04:06Z","MMTaskbarEnabled":{"Exists":false}}')
+        $status = [TetherDisplay.Core.ApolloController]::InspectRecoveryStatus($machine, $userFile, $runReport)
+        Assert-Behavior ($status.HasMachineBackup -and $status.HasUserBackup -and
+            -not [string]::IsNullOrWhiteSpace($status.BackupCapturedAt)) "Recovery inspection finds both backups and their capture time without a report"
+    } finally {
+        [IO.File]::Delete($machine)
+        [IO.File]::Delete($userFile)
+        [IO.Directory]::Delete($dir)
+    }
+}
+
+& {
     foreach ($raw in 'left','TOP','Bottom','invalid','') {
         $expected = switch ($raw) {
             'left' { 'Left' }
@@ -939,6 +969,10 @@ if ($PowerShellOnly) { return }
         'apipa','stalled-usb','subnet-mismatch-static','multi-usb','ready-pair','clone','extended',
         'stale-vda','dpi-low','vpn-active','thermal-high')
     $names = [TetherDisplay.Core.SimulationScenarios]::GetScenarioNames()
+    $topics = @{
+        'apollo-off' = 'apollo-off'; 'stalled-usb' = 'stalled-usb'; 'apipa' = 'apipa'
+        'usb-enc-warn' = 'usb-enc-warn'; 'clone' = 'clone-extend'; 'extended' = 'connected-ok'
+    }
     Assert-Behavior ($names.Count -eq 17 -and -not (Compare-Object $expected $names -CaseSensitive)) "Exactly 17 documented offline scenarios"
     $alerts = @{
         'apollo-off' = 'ApolloOff'; 'sudovda-missing' = 'SudoVdaUnhealthy'; 'usb-enc-warn' = 'UsbEncryptionIncompatible'
@@ -950,11 +984,24 @@ if ($PowerShellOnly) { return }
     try {
         foreach ($lang in 'tr','en') {
             [TetherDisplay.Core.Strings]::SetLanguage($lang)
+            foreach ($side in 'Right','Left','Top','Bottom') {
+                $tip = [TetherDisplay.Core.TroubleshootingGuide]::BuildFirstConnectTip([TetherDisplay.Core.DisplayPlacementSide]$side)
+                Assert-Behavior ($tip -match 'Win\s*\+\s*Shift') "$lang/$side first connection tip includes the window shortcut"
+            }
             foreach ($name in $expected) {
                 $snapshot = $null
                 $adbEnabled = $false
                 $ok = [TetherDisplay.Core.SimulationScenarios]::TryBuildScenario($name, [ref]$snapshot, [ref]$adbEnabled)
                 Assert-Behavior ($ok -and $null -ne $snapshot) "$lang/$name produces a snapshot"
+                $topic = [TetherDisplay.Core.TroubleshootingGuide]::Resolve($snapshot, $adbEnabled)
+                Assert-Behavior ($null -ne $topic -and $topic.Steps.Length -ge 2 -and
+                    -not [string]::IsNullOrWhiteSpace($topic.TopicId) -and
+                    -not [string]::IsNullOrWhiteSpace($topic.Title) -and
+                    -not [string]::IsNullOrWhiteSpace($topic.LikelyIssue) -and
+                    -not [string]::IsNullOrWhiteSpace($topic.RecommendedAction)) "$lang/$name has complete offline guidance"
+                if ($topics.ContainsKey($name)) {
+                    Assert-Behavior ($topic.TopicId -ceq $topics[$name]) "$lang/$name expected topic $($topics[$name]), got $($topic.TopicId)"
+                }
                 $wizard = [TetherDisplay.Core.UiStateEvaluator]::EvaluateWizard($snapshot)
                 $alert = [TetherDisplay.Core.UiStateEvaluator]::EvaluateAlert($snapshot, $adbEnabled, '', [DateTime]::MinValue, $now)
                 Assert-Behavior ($wizard.StepDone.Count -eq 4 -and -not [string]::IsNullOrWhiteSpace($wizard.Message) -and

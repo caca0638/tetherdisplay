@@ -276,6 +276,22 @@ namespace TetherDisplay.Core
         }
     }
 
+    public sealed class RecoveryStatusInfo
+    {
+        public bool HasMachineBackup { get; set; }
+        public bool HasUserBackup { get; set; }
+        public string BackupCapturedAt { get; set; }
+        public string LastReportStatus { get; set; }
+        public string[] LastFailedSteps { get; set; }
+
+        public RecoveryStatusInfo()
+        {
+            BackupCapturedAt = "";
+            LastReportStatus = "None";
+            LastFailedSteps = new string[0];
+        }
+    }
+
     public sealed class ActionResult
     {
         public bool Success { get; set; }

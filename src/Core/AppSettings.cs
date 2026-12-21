@@ -19,6 +19,7 @@ namespace TetherDisplay.Core
         public string LastSyncedTarget { get; set; }
         public string SelectedDeviceSerial { get; set; }
         public string ExtendSide { get; set; }
+        public bool FirstConnectTipDismissed { get; set; }
         public string LastError { get; private set; }
 
         public AppSettings()
@@ -30,6 +31,7 @@ namespace TetherDisplay.Core
             LastSyncedIp = "";
             SelectedDeviceSerial = "";
             ExtendSide = "Right";
+            FirstConnectTipDismissed = false;
         }
 
         public static string GetSettingsFilePath()
@@ -96,6 +98,9 @@ namespace TetherDisplay.Core
                             case "ExtendSide":
                                 cfg.ExtendSide = string.IsNullOrWhiteSpace(val) ? "Right" : val;
                                 break;
+                            case "FirstConnectTipDismissed":
+                                cfg.FirstConnectTipDismissed = string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
+                                break;
                         }
                     }
                 }
@@ -137,7 +142,8 @@ namespace TetherDisplay.Core
                     { "LastSyncedIp", LastSyncedIp ?? "" },
                     { "LastSyncedTarget", LastSyncedTarget ?? "" },
                     { "SelectedDeviceSerial", SelectedDeviceSerial ?? "" },
-                    { "ExtendSide", string.IsNullOrWhiteSpace(ExtendSide) ? "Right" : ExtendSide }
+                    { "ExtendSide", string.IsNullOrWhiteSpace(ExtendSide) ? "Right" : ExtendSide },
+                    { "FirstConnectTipDismissed", FirstConnectTipDismissed ? "true" : "false" }
                 };
 
                 string tempPath = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");

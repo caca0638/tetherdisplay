@@ -75,6 +75,7 @@ $sources = @(
     $metadataPath,
     (Join-Path $rootDir "src\Core\UiStateEvaluator.cs"),
     (Join-Path $rootDir "src\Core\ApolloConfigPlanner.cs"),
+    (Join-Path $rootDir "src\Core\TroubleshootingGuide.cs"),
     (Join-Path $rootDir "src\Core\SimulationScenarios.cs"),
     (Join-Path $rootDir "src\Program.cs"),
     (Join-Path $rootDir "src\Core\Models.cs"),

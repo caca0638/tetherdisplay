@@ -141,6 +141,87 @@ jobs:
         shell: powershell
         run: .\tests\verify-behavior.ps1 -ExePath .\TetherDisplay.exe
 
+      - name: Verify installer lifecycle (install -> upgrade -> uninstall)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Resolve-Path -LiteralPath '.\dist\TetherDisplay-Setup.exe').Path
+          $appDir = Join-Path $env:ProgramFiles 'TetherDisplay'
+          $exe = Join-Path $appDir 'TetherDisplay.exe'
+          $uninstaller = Join-Path $appDir 'unins000.exe'
+          if (Test-Path -LiteralPath $appDir) { throw "Expected a clean installation directory: $appDir" }
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          $flags = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
+          $settings = Join-Path $env:LOCALAPPDATA 'TetherDisplay\settings.ini'
+          $backup = Join-Path $env:ProgramData 'TetherDisplay\install-backup.json'
+          $id = [guid]::NewGuid().ToString('N')
+          $seeds = @{
+            $settings = "Language=en" + [Environment]::NewLine + "LifecycleTest=$id"
+            $backup = (@{ CapturedAt = [DateTime]::UtcNow.ToString('o'); Adapters = @(); LifecycleTest = $id } | ConvertTo-Json)
+          }
+          $createdDirs = @()
+          $createdFiles = @()
+          $hashes = @{}
+          function Invoke-CheckedProcess([string]$file, [string[]]$arguments) {
+            $process = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "$file $arguments exited with $($process.ExitCode)" }
+          }
+          function Assert-PreservedFiles([string]$phase) {
+            foreach ($path in $hashes.Keys) {
+              if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hashes[$path]) {
+                throw "$phase changed $path"
+              }
+            }
+          }
+          try {
+            foreach ($path in $seeds.Keys) {
+              $dir = Split-Path -Parent $path
+              if (-not (Test-Path -LiteralPath $dir)) {
+                New-Item -ItemType Directory -Path $dir | Out-Null
+                $createdDirs += $dir
+              }
+              if (-not (Test-Path -LiteralPath $path)) {
+                $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+                try {
+                  $createdFiles += $path
+                  $bytes = [Text.Encoding]::UTF8.GetBytes($seeds[$path])
+                  $stream.Write($bytes, 0, $bytes.Length)
+                } finally { $stream.Dispose() }
+              }
+              $hashes[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            }
+            foreach ($phase in 'install','upgrade') {
+              Invoke-CheckedProcess $setup $flags
+              Assert-PreservedFiles $phase
+              if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "$phase missing $exe" }
+              $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+              if ($info.ProductVersion.Trim() -cne $version -or $info.FileVersion.Trim() -cne (($version -split '-',2)[0] + '.0')) {
+                throw "$phase installed an unexpected version of $exe"
+              }
+              Invoke-CheckedProcess $exe '--verify-layout'
+              Invoke-CheckedProcess $exe '--verify-ui'
+            }
+            Invoke-CheckedProcess $uninstaller $flags
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while ((Test-Path -LiteralPath $exe) -and $timer.Elapsed.TotalSeconds -lt 10) {
+              Start-Sleep -Milliseconds 200
+            }
+            if (Test-Path -LiteralPath $exe) { throw "Uninstall left $exe behind" }
+            Assert-PreservedFiles 'uninstall'
+          } finally {
+            foreach ($path in $createdFiles) {
+              if ([IO.File]::Exists($path) -and [IO.File]::ReadAllText($path) -ceq $seeds[$path]) {
+                Remove-Item -LiteralPath $path
+              }
+            }
+            foreach ($dir in $createdDirs) {
+              if ([IO.Directory]::Exists($dir) -and -not [IO.Directory]::GetFileSystemEntries($dir).Length) {
+                [IO.Directory]::Delete($dir)
+              }
+            }
+          }
+
       - name: Ensure the build left VERSION and artwork unchanged
         shell: pwsh
         run: |

@@ -1,5 +1,5 @@
-#ifndef AppVersion
-  #define AppVersion "3.4.0"
+﻿#ifndef AppVersion
+  #define AppVersion "3.5.0"
 #endif
 
 [Setup]
@@ -33,6 +33,12 @@ WizardStyle=modern
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 
+[CustomMessages]
+english.UninstallRevertPrompt=Restore the original Windows and Apollo settings from backup before removing TetherDisplay?%n%nYes runs install.ps1 -RevertAll and may replace later changes. No keeps your current settings. Both choices keep the backups.
+turkish.UninstallRevertPrompt=TetherDisplay kaldırılmadan önce Windows ve Apollo ayarları yedekten ilk hâline döndürülsün mü?%n%nEvet seçeneği install.ps1 -RevertAll komutunu çalıştırır ve sonradan yaptığınız değişikliklerin üzerine yazabilir. Hayır seçeneği mevcut ayarları korur. Her iki durumda da yedekler saklanır.
+english.UninstallRevertFailed=Restoration failed or was incomplete. Your backups were kept intact. Uninstallation will continue. Reinstall TetherDisplay to retry restoration.
+turkish.UninstallRevertFailed=Geri yükleme başarısız oldu veya tamamlanamadı. Yedekleriniz korundu. Kaldırma işlemine devam edilecek. Geri yüklemeyi yeniden denemek için TetherDisplay’i tekrar kurun.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
@@ -55,4 +61,21 @@ Name: "{autodesktop}\TetherDisplay"; Filename: "{app}\TetherDisplay.exe"; Workin
 
 [Run]
 Filename: "{app}\TetherDisplay.exe"; Description: "{cm:LaunchProgram,TetherDisplay}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+  Started: Boolean;
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  if UninstallSilent() then Exit;
+  if MsgBox(ExpandConstant('{cm:UninstallRevertPrompt}'), mbConfirmation, MB_YESNO) <> IDYES then Exit;
+
+  Started := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    ExpandConstant('-NoProfile -ExecutionPolicy Bypass -File "{app}\scripts\install.ps1" -RevertAll -NoPause'),
+    ExpandConstant('{app}'), SW_SHOW, ewWaitUntilTerminated, ResultCode);
+  if (not Started) or (ResultCode <> 0) then
+    MsgBox(ExpandConstant('{cm:UninstallRevertFailed}'), mbError, MB_OK);
+end;
 

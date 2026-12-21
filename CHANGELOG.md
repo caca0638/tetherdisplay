@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.5.0
+
+- Added offline troubleshooting in English and Turkish. Diagnostics now include a likely issue and a recommended action. The first connection tip explains how to move a window to the extended display.
+- Recovery status shows available backups and the last setup result. Interactive uninstall offers to restore saved Windows and Apollo settings before removing TetherDisplay. Silent uninstall keeps current settings and backups.
+- Added Windows CI checks for installation, same-version reinstall and silent removal, including settings and backup preservation.
+
 ## v3.4.0
 
 - Preview managed Apollo settings and preserved custom keys before applying changes. Choose an encoder and optionally set a host bitrate cap of 5–200 Mbps.

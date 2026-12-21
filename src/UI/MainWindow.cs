@@ -60,6 +60,7 @@ namespace TetherDisplay.UI
 
         private Border _alertBanner;
         private TextBlock _alertText;
+        private Button _alertHelpBtn;
         private Button _alertActionBtn;
         private Action _currentAlertAction;
 
@@ -70,7 +71,7 @@ namespace TetherDisplay.UI
         private Border[] _wizardPills = new Border[4];
         private TextBlock[] _wizardPillTexts = new TextBlock[4];
         private TextBlock _wizardStepText;
-        private StackPanel _wizardActions;
+        private WrapPanel _wizardActions;
         private Button _wizRepairBtn;
         private Button _wizDhcpBtn;
         private Button _wizResetUsbBtn;
@@ -78,17 +79,23 @@ namespace TetherDisplay.UI
         private Button _wizPinBtn;
         private Button _wizExtendBtn;
         private Button _wizScaleBtn;
+        private Button _wizHelpBtn;
 
         private Border _keepRevertBanner;
         private TextBlock _keepRevertText;
         private Button _keepBtn;
         private Button _revertDisplayBtn;
 
+        private Border _firstConnectBanner;
+        private TextBlock _firstConnectTitle;
+        private TextBlock _firstConnectText;
+        private Button _firstConnectDismissBtn;
+
         private Button _heroBtn;
         private TextBlock _heroBtnTitle;
         private TextBlock _heroBtnSub;
         private CheckBox _adbModeCheck;
-        private StackPanel _devicePickerPanel;
+        private Grid _devicePickerPanel;
         private TextBlock _devicePickerLbl;
         private ComboBox _devicePickerCombo;
         private CheckBox _watchdogCheck;
@@ -387,7 +394,7 @@ namespace TetherDisplay.UI
 
         private void ApplyStaticLanguage()
         {
-            _subtitleText.Text = Strings.T("subtitle");
+            _subtitleText.Text = Strings.T("subtitle") + "  ·  v" + ApolloController.AppVersion;
             _langBtn.Content = Strings.CurrentLang == "tr" ? "TR | en" : "tr | EN";
             _minBtn.ToolTip = Strings.T("tip_minimize");
             _closeBtn.ToolTip = Strings.T("tip_close");
@@ -423,6 +430,10 @@ namespace TetherDisplay.UI
             _wizPinBtn.Content = Strings.T("wiz_pin_btn");
             _wizExtendBtn.Content = Strings.T("wiz_extend_btn");
             _wizScaleBtn.Content = Strings.T("wiz_scale_btn");
+            _wizHelpBtn.Content = Strings.T("btn_how_to_fix");
+            _alertHelpBtn.ToolTip = Strings.T("btn_how_to_fix");
+            _firstConnectTitle.Text = Strings.T("first_tip_title");
+            _firstConnectDismissBtn.Content = Strings.T("first_tip_btn");
             _keepBtn.Content = Strings.T("wiz_keep_btn");
             _revertDisplayBtn.Content = Strings.T("wiz_revert_btn");
             if (_pendingDisplaySnapshot != null)
@@ -452,8 +463,9 @@ namespace TetherDisplay.UI
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Padding = new Thickness(16, 0, 16, 14)
+                Padding = new Thickness(16, 0, 12, 14)
             };
+            bodyScroller.Loaded += (s, e) => ApplyDarkScrollBarVisual(bodyScroller);
 
             var rootStack = new Grid();
             rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0: Header (moved to outerGrid)
@@ -559,11 +571,18 @@ namespace TetherDisplay.UI
             Grid.SetColumn(_alertText, 0);
             alertGrid.Children.Add(_alertText);
 
+            var alertBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            _alertHelpBtn = CreateSmallButton("?", BrushOf("#334155"), TextPrimary);
+            _alertHelpBtn.Padding = new Thickness(7, 4, 7, 4);
+            _alertHelpBtn.Margin = new Thickness(0, 0, 5, 0);
+            _alertHelpBtn.ToolTip = Strings.T("btn_how_to_fix");
+            _alertHelpBtn.Click += (s, e) => ShowTroubleshootingHelpDialog();
             _alertActionBtn = CreateSmallButton("Apply", AccentAmber, BrushOf("#111827"));
-            _alertActionBtn.Margin = new Thickness(8, 0, 0, 0);
             _alertActionBtn.Click += (s, e) => { if (_currentAlertAction != null) _currentAlertAction(); };
-            Grid.SetColumn(_alertActionBtn, 1);
-            alertGrid.Children.Add(_alertActionBtn);
+            alertBtns.Children.Add(_alertHelpBtn);
+            alertBtns.Children.Add(_alertActionBtn);
+            Grid.SetColumn(alertBtns, 1);
+            alertGrid.Children.Add(alertBtns);
 
             _alertBanner.Child = alertGrid;
             Grid.SetRow(_alertBanner, 1);
@@ -603,8 +622,44 @@ namespace TetherDisplay.UI
             Grid.SetColumn(krBtns, 1);
             krGrid.Children.Add(krBtns);
             _keepRevertBanner.Child = krGrid;
-            Grid.SetRow(_keepRevertBanner, 2);
-            rootStack.Children.Add(_keepRevertBanner);
+
+            _firstConnectBanner = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                Margin = new Thickness(0, 0, 0, 9),
+                Padding = new Thickness(10, 8, 10, 8),
+                CornerRadius = new CornerRadius(9),
+                Background = BrushOf("#064E3B"),
+                BorderBrush = AccentGreen,
+                BorderThickness = new Thickness(1)
+            };
+            var fcGrid = new Grid();
+            fcGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            fcGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var fcTextStack = new StackPanel();
+            _firstConnectTitle = new TextBlock { Foreground = BrushOf("#A7F3D0"), FontSize = 10.5, FontWeight = FontWeights.Bold };
+            _firstConnectText = new TextBlock { Foreground = BrushOf("#ECFDF5"), FontSize = 10, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
+            fcTextStack.Children.Add(_firstConnectTitle);
+            fcTextStack.Children.Add(_firstConnectText);
+            Grid.SetColumn(fcTextStack, 0);
+            fcGrid.Children.Add(fcTextStack);
+            _firstConnectDismissBtn = CreateSmallButton("Got it", AccentGreen, Brushes.White);
+            _firstConnectDismissBtn.Margin = new Thickness(8, 0, 0, 0);
+            _firstConnectDismissBtn.Click += (s, e) =>
+            {
+                _settings.FirstConnectTipDismissed = true;
+                if (_simulateScenario == null && !_headlessVerify) _settings.Save();
+                _firstConnectBanner.Visibility = Visibility.Collapsed;
+            };
+            Grid.SetColumn(_firstConnectDismissBtn, 1);
+            fcGrid.Children.Add(_firstConnectDismissBtn);
+            _firstConnectBanner.Child = fcGrid;
+
+            var bannerStack = new StackPanel();
+            bannerStack.Children.Add(_keepRevertBanner);
+            bannerStack.Children.Add(_firstConnectBanner);
+            Grid.SetRow(bannerStack, 2);
+            rootStack.Children.Add(bannerStack);
 
             // === 3. COLLAPSIBLE 4-STEP GUIDED SETUP WIZARD ===
             _wizardCard = new Border
@@ -680,33 +735,38 @@ namespace TetherDisplay.UI
             };
             _wizardBody.Children.Add(_wizardStepText);
 
-            _wizardActions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
+            _wizardActions = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
             _wizRepairBtn = CreateSmallButton("Install & Repair", AccentBlue, Brushes.White);
-            _wizRepairBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizRepairBtn.Margin = new Thickness(0, 0, 6, 5);
             _wizRepairBtn.Click += async (s, e) => await RunInstallOrRevertAsync(false);
 
             _wizDhcpBtn = CreateSmallButton("Switch to DHCP", AccentAmber, BrushOf("#111827"));
-            _wizDhcpBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizDhcpBtn.Margin = new Thickness(0, 0, 6, 5);
             _wizDhcpBtn.Click += async (s, e) => await OnSwitchUsbToDhcpClickedAsync();
 
             _wizResetUsbBtn = CreateSmallButton("Reset USB Link", AccentAmber, BrushOf("#111827"));
-            _wizResetUsbBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizResetUsbBtn.Margin = new Thickness(0, 0, 6, 5);
             _wizResetUsbBtn.Click += async (s, e) => await OnResetUsbLinkClickedAsync();
 
             _wizCopyIpBtn = CreateSmallButton("Copy IP", AccentBlue, Brushes.White);
-            _wizCopyIpBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizCopyIpBtn.Margin = new Thickness(0, 0, 6, 5);
             _wizCopyIpBtn.Click += (s, e) => CopyCurrentUsbIp();
 
             _wizPinBtn = CreateSmallButton("PIN Page", BrushOf("#263044"), TextPrimary);
-            _wizPinBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizPinBtn.Margin = new Thickness(0, 0, 6, 5);
             _wizPinBtn.Click += (s, e) => ApolloController.OpenApolloWebUi(true);
 
             _wizExtendBtn = CreateSmallButton("Extend Display", AccentGreen, Brushes.White);
-            _wizExtendBtn.Margin = new Thickness(0, 0, 6, 0);
+            _wizExtendBtn.Margin = new Thickness(0, 0, 6, 5);
             _wizExtendBtn.Click += async (s, e) => await OnExtendDisplayClickedAsync();
 
             _wizScaleBtn = CreateSmallButton("Adjust Scale", BrushOf("#263044"), TextPrimary);
+            _wizScaleBtn.Margin = new Thickness(0, 0, 6, 5);
             _wizScaleBtn.Click += (s, e) => ApolloController.OpenWindowsDisplaySettings();
+
+            _wizHelpBtn = CreateSmallButton("How do I fix this?", BrushOf("#1E293B"), BrushOf("#93C5FD"));
+            _wizHelpBtn.Margin = new Thickness(0, 0, 6, 5);
+            _wizHelpBtn.Click += (s, e) => ShowTroubleshootingHelpDialog();
 
             _wizardActions.Children.Add(_wizRepairBtn);
             _wizardActions.Children.Add(_wizDhcpBtn);
@@ -715,6 +775,7 @@ namespace TetherDisplay.UI
             _wizardActions.Children.Add(_wizPinBtn);
             _wizardActions.Children.Add(_wizExtendBtn);
             _wizardActions.Children.Add(_wizScaleBtn);
+            _wizardActions.Children.Add(_wizHelpBtn);
             _wizardBody.Children.Add(_wizardActions);
 
             wizStack.Children.Add(_wizardBody);
@@ -770,10 +831,14 @@ namespace TetherDisplay.UI
             _adbModeCheck.Unchecked += async (s, e) => await OnAdbModeChangedAsync(false);
             heroStack.Children.Add(_adbModeCheck);
 
-            // Multi-device serial picker (visible whenever > 1 ADB device is connected or a device is pinned)
-            _devicePickerPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 6, 0, 0), Visibility = Visibility.Collapsed };
-            _devicePickerLbl = new TextBlock { Foreground = TextMuted, FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
-            _devicePickerCombo = new ComboBox { Width = 240, Height = 24, FontSize = 10.5 };
+            // Multi-device serial picker (responsive 2-column grid for narrow screens)
+            _devicePickerPanel = new Grid { Margin = new Thickness(2, 6, 0, 0), Visibility = Visibility.Collapsed };
+            _devicePickerPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _devicePickerPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _devicePickerLbl = new TextBlock { Foreground = TextMuted, FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            _devicePickerCombo = new ComboBox { Height = 24, FontSize = 10.5, Foreground = BrushOf("#111827"), HorizontalAlignment = HorizontalAlignment.Stretch };
+            Grid.SetColumn(_devicePickerLbl, 0);
+            Grid.SetColumn(_devicePickerCombo, 1);
             _devicePickerCombo.SelectionChanged += async (s, e) =>
             {
                 if (_suppressCheckEvents) return;
@@ -1500,7 +1565,19 @@ namespace TetherDisplay.UI
             _wizPinBtn.Visibility = decision.ShowPin ? Visibility.Visible : Visibility.Collapsed;
             _wizExtendBtn.Visibility = decision.ShowExtend ? Visibility.Visible : Visibility.Collapsed;
             _wizScaleBtn.Visibility = decision.ShowScale ? Visibility.Visible : Visibility.Collapsed;
-            _wizardActions.Visibility = decision.HasAnyAction ? Visibility.Visible : Visibility.Collapsed;
+            _wizHelpBtn.Visibility = Visibility.Visible;
+            _wizardActions.Visibility = Visibility.Visible;
+
+            bool showFirstTip = s.IsAndroidSessionActive && s.IsApolloExtended && !_settings.FirstConnectTipDismissed;
+            if (showFirstTip)
+            {
+                _firstConnectText.Text = TroubleshootingGuide.BuildFirstConnectTip(DisplayMonitor.ParsePlacementSide(_settings.ExtendSide));
+                _firstConnectBanner.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _firstConnectBanner.Visibility = Visibility.Collapsed;
+            }
         }
 
         public int RunHeadlessUiVerification()
@@ -1540,8 +1617,24 @@ namespace TetherDisplay.UI
                         RenderSnapshot(snap);
                         string diag = ApolloController.BuildSafeDiagnosticsReport(
                             snap, ApolloController.AppVersion, "Windows 11 Verification", "", null, true);
-                        if (string.IsNullOrWhiteSpace(diag))
+                        if (string.IsNullOrWhiteSpace(diag) ||
+                            diag.IndexOf("LikelyIssue:", StringComparison.Ordinal) < 0 ||
+                            diag.IndexOf("RecommendedAction:", StringComparison.Ordinal) < 0)
                             return 13;
+                        var topic = TroubleshootingGuide.Resolve(snap, adbOn);
+                        if (topic == null || string.IsNullOrWhiteSpace(topic.TopicId) ||
+                            string.IsNullOrWhiteSpace(topic.Title) ||
+                            string.IsNullOrWhiteSpace(topic.LikelyIssue) ||
+                            string.IsNullOrWhiteSpace(topic.RecommendedAction) ||
+                            topic.Steps == null || topic.Steps.Length < 2)
+                            return 16;
+                    }
+
+                    foreach (DisplayPlacementSide side in new[] { DisplayPlacementSide.Right, DisplayPlacementSide.Left, DisplayPlacementSide.Top, DisplayPlacementSide.Bottom })
+                    {
+                        string tip = TroubleshootingGuide.BuildFirstConnectTip(side);
+                        if (string.IsNullOrWhiteSpace(tip) || tip.IndexOf("Win + Shift", StringComparison.Ordinal) < 0)
+                            return 17;
                     }
 
                     var preview = ApolloConfigPlanner.BuildPreview(
@@ -1966,9 +2059,10 @@ namespace TetherDisplay.UI
 
             // Encoder
             stack.Children.Add(new TextBlock { Text = Strings.T("adv_encoder_lbl"), Foreground = TextPrimary, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 5) });
-            var encCombo = new ComboBox { Margin = new Thickness(0, 0, 0, 12), Padding = new Thickness(6, 4, 6, 4) };
-            foreach (var enc in ApolloConfigPlanner.AllowedEncoders) encCombo.Items.Add(enc);
-            encCombo.SelectedItem = ApolloConfigPlanner.AllowedEncoders.Contains(current.Encoder) ? current.Encoder : "auto";
+            var encCombo = new ComboBox { Margin = new Thickness(0, 0, 0, 12), Padding = new Thickness(6, 4, 6, 4), Foreground = BrushOf("#111827"), Background = Brushes.White };
+            foreach (var enc in ApolloConfigPlanner.AllowedEncoders) encCombo.Items.Add(new ComboBoxItem { Content = enc, Tag = enc, Foreground = BrushOf("#111827") });
+            int encIdx = Array.IndexOf(ApolloConfigPlanner.AllowedEncoders, current.Encoder);
+            encCombo.SelectedIndex = encIdx >= 0 ? encIdx : 0;
             stack.Children.Add(encCombo);
 
             // LAN encryption mode
@@ -1992,16 +2086,52 @@ namespace TetherDisplay.UI
 
             // Preferred Extend Placement
             stack.Children.Add(new TextBlock { Text = Strings.T("adv_side_lbl"), Foreground = TextPrimary, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 5) });
-            var sideCombo = new ComboBox { Margin = new Thickness(0, 0, 0, 14), Padding = new Thickness(6, 4, 6, 4) };
-            sideCombo.Items.Add(new ComboBoxItem { Tag = "Right", Content = Strings.T("adv_side_right") });
-            sideCombo.Items.Add(new ComboBoxItem { Tag = "Left", Content = Strings.T("adv_side_left") });
-            sideCombo.Items.Add(new ComboBoxItem { Tag = "Top", Content = Strings.T("adv_side_top") });
-            sideCombo.Items.Add(new ComboBoxItem { Tag = "Bottom", Content = Strings.T("adv_side_bottom") });
+            var sideCombo = new ComboBox { Margin = new Thickness(0, 0, 0, 14), Padding = new Thickness(6, 4, 6, 4), Foreground = BrushOf("#111827"), Background = Brushes.White };
+            sideCombo.Items.Add(new ComboBoxItem { Tag = "Right", Content = Strings.T("adv_side_right"), Foreground = BrushOf("#111827") });
+            sideCombo.Items.Add(new ComboBoxItem { Tag = "Left", Content = Strings.T("adv_side_left"), Foreground = BrushOf("#111827") });
+            sideCombo.Items.Add(new ComboBoxItem { Tag = "Top", Content = Strings.T("adv_side_top"), Foreground = BrushOf("#111827") });
+            sideCombo.Items.Add(new ComboBoxItem { Tag = "Bottom", Content = Strings.T("adv_side_bottom"), Foreground = BrushOf("#111827") });
             int sideIdx = currentSide == DisplayPlacementSide.Left ? 1 :
                           currentSide == DisplayPlacementSide.Top ? 2 :
                           currentSide == DisplayPlacementSide.Bottom ? 3 : 0;
             sideCombo.SelectedIndex = sideIdx;
             stack.Children.Add(sideCombo);
+
+            // Recovery & Backup Center
+            var rec = ApolloController.InspectRecoveryStatus();
+            var recBorder = new Border
+            {
+                Background = BgCard,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            var recStack = new StackPanel();
+            recStack.Children.Add(new TextBlock { Text = Strings.T("adv_recovery_title"), Foreground = TextPrimary, FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+            string backupLine = rec.HasMachineBackup
+                ? Strings.F("adv_backup_present_fmt", string.IsNullOrEmpty(rec.BackupCapturedAt) ? "OK" : rec.BackupCapturedAt)
+                : Strings.T("adv_backup_missing");
+            recStack.Children.Add(new TextBlock { Text = backupLine, Foreground = rec.HasMachineBackup ? AccentGreen : TextMuted, FontSize = 10, TextWrapping = TextWrapping.Wrap });
+            recStack.Children.Add(new TextBlock { Text = Strings.F("adv_last_repair_fmt", rec.LastReportStatus), Foreground = TextMuted, FontSize = 10, Margin = new Thickness(0, 2, 0, 4) });
+            recStack.Children.Add(new TextBlock { Text = Strings.T("adv_privacy_folder_note"), Foreground = AccentAmber, FontSize = 9.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
+            var recBtns = new WrapPanel { Orientation = Orientation.Horizontal };
+            var openApolloBtn = CreateSmallButton(Strings.T("adv_open_apollo_dir"), BrushOf("#1E293B"), TextPrimary);
+            openApolloBtn.Margin = new Thickness(0, 0, 6, 4);
+            openApolloBtn.Click += (s, e) => ApolloController.OpenFolderInExplorer(ApolloController.GetApolloConfigFolder());
+            var openDataBtn = CreateSmallButton(Strings.T("adv_open_appdata_dir"), BrushOf("#1E293B"), TextPrimary);
+            openDataBtn.Margin = new Thickness(0, 0, 6, 4);
+            openDataBtn.Click += (s, e) => ApolloController.OpenFolderInExplorer(ApolloController.GetTetherDisplayDataFolder());
+            var revertNowBtn = CreateSmallButton(Strings.T("adv_revert_now_btn"), AccentRedDark, TextPrimary);
+            revertNowBtn.Margin = new Thickness(0, 0, 6, 4);
+            revertNowBtn.Click += async (s, e) => { dlg.Close(); await OnRevertAllClickedAsync(); };
+            recBtns.Children.Add(openApolloBtn);
+            recBtns.Children.Add(openDataBtn);
+            recBtns.Children.Add(revertNowBtn);
+            recStack.Children.Add(recBtns);
+            recBorder.Child = recStack;
+            stack.Children.Add(recBorder);
 
             // Action error label
             var errText = new TextBlock { Foreground = AccentRed, FontSize = 10.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed };
@@ -2079,9 +2209,10 @@ namespace TetherDisplay.UI
                         return;
                     }
                 }
+                var encItem = encCombo.SelectedItem as ComboBoxItem;
                 var desired = new ApolloManagedOptions
                 {
-                    Encoder = encCombo.SelectedItem != null ? encCombo.SelectedItem.ToString() : "auto",
+                    Encoder = (encItem != null && encItem.Tag != null) ? encItem.Tag.ToString() : "auto",
                     MaxBitrateKbps = bitrate,
                     LanEncryptionEnabled = (encWifiRb.IsChecked == true)
                 };
@@ -2107,6 +2238,66 @@ namespace TetherDisplay.UI
 
             scroller.Content = stack;
             dlg.Content = scroller;
+            dlg.ShowDialog();
+        }
+
+        private void ShowTroubleshootingHelpDialog()
+        {
+            var topic = TroubleshootingGuide.Resolve(_lastSnapshot, _settings.AutoAdbEnabled);
+            Rect wa = SystemParameters.WorkArea;
+            var dlg = new Window
+            {
+                Title = Strings.T("help_modal_title") + " — " + topic.Title,
+                Owner = IsVisible ? this : null,
+                WindowStartupLocation = IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+                Width = wa.Width > 0 ? Math.Min(480, Math.Max(360, wa.Width - 40)) : 480,
+                Height = wa.Height > 0 ? Math.Min(400, Math.Max(280, wa.Height - 60)) : 400,
+                Background = BgCanvas,
+                Foreground = TextPrimary,
+                ResizeMode = ResizeMode.CanResize,
+                FontFamily = new FontFamily("Segoe UI")
+            };
+
+            var root = new DockPanel { Margin = new Thickness(18) };
+            var closeBtn = new Button
+            {
+                Content = Strings.T("help_close_btn"),
+                Padding = new Thickness(14, 7, 14, 7),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Background = AccentBlue,
+                Foreground = TextPrimary,
+                BorderThickness = new Thickness(0),
+                FontWeight = FontWeights.SemiBold,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(0, 12, 0, 0)
+            };
+            ApplyRoundedButtonTemplate(closeBtn, 6);
+            closeBtn.Click += (s, e) => dlg.Close();
+            DockPanel.SetDock(closeBtn, Dock.Bottom);
+            root.Children.Add(closeBtn);
+
+            var body = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var stack = new StackPanel();
+            stack.Children.Add(new TextBlock { Text = topic.Title, Foreground = TextPrimary, FontSize = 14, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
+            stack.Children.Add(new TextBlock { Text = Strings.T("help_likely_lbl"), Foreground = AccentAmber, FontSize = 10.5, FontWeight = FontWeights.SemiBold });
+            stack.Children.Add(new TextBlock { Text = topic.LikelyIssue, Foreground = TextPrimary, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 10) });
+            stack.Children.Add(new TextBlock { Text = Strings.T("help_action_lbl"), Foreground = AccentGreen, FontSize = 10.5, FontWeight = FontWeights.SemiBold });
+            stack.Children.Add(new TextBlock { Text = topic.RecommendedAction, Foreground = TextPrimary, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 10) });
+            stack.Children.Add(new TextBlock { Text = Strings.T("help_steps_lbl"), Foreground = BrushOf("#93C5FD"), FontSize = 10.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+            for (int i = 0; i < topic.Steps.Length; i++)
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = string.Format("{0}. {1}", i + 1, topic.Steps[i]),
+                    Foreground = BrushOf("#E5E7EB"),
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(4, 0, 0, 5)
+                });
+            }
+            body.Content = stack;
+            root.Children.Add(body);
+            dlg.Content = root;
             dlg.ShowDialog();
         }
 
@@ -2581,7 +2772,7 @@ namespace TetherDisplay.UI
                 Foreground = TextMuted,
                 FontSize = 9.5,
                 Margin = new Thickness(0, 2, 0, 0),
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextWrapping = TextWrapping.Wrap
             };
             stack.Children.Add(labelText);
             stack.Children.Add(mainText);
@@ -2671,6 +2862,52 @@ namespace TetherDisplay.UI
             template.Triggers.Add(disabledTrigger);
 
             btn.Template = template;
+        }
+
+        private static void ApplyDarkScrollBarVisual(ScrollViewer scroller)
+        {
+            try
+            {
+                if (scroller == null) return;
+                scroller.ApplyTemplate();
+                var sb = scroller.Template.FindName("PART_VerticalScrollBar", scroller) as System.Windows.Controls.Primitives.ScrollBar;
+                if (sb == null) return;
+                sb.Width = 6;
+                sb.MinWidth = 6;
+                sb.Background = Brushes.Transparent;
+                sb.BorderThickness = new Thickness(0);
+                sb.ApplyTemplate();
+                var track = sb.Template.FindName("PART_Track", sb) as System.Windows.Controls.Primitives.Track;
+                if (track != null && track.Thumb != null)
+                {
+                    var thumbTemplate = new ControlTemplate(typeof(System.Windows.Controls.Primitives.Thumb));
+                    var border = new FrameworkElementFactory(typeof(Border));
+                    border.SetValue(Border.BackgroundProperty, BrushOf("#334155"));
+                    border.SetValue(Border.CornerRadiusProperty, new CornerRadius(3));
+                    border.SetValue(Border.MarginProperty, new Thickness(1, 2, 1, 2));
+                    thumbTemplate.VisualTree = border;
+                    track.Thumb.Template = thumbTemplate;
+                }
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(sb); i++)
+                {
+                    var child = VisualTreeHelper.GetChild(sb, i) as FrameworkElement;
+                    if (child == null) continue;
+                    var repeatGrid = child as Grid;
+                    if (repeatGrid != null)
+                    {
+                        for (int j = 0; j < repeatGrid.Children.Count; j++)
+                        {
+                            var btn = repeatGrid.Children[j] as System.Windows.Controls.Primitives.RepeatButton;
+                            if (btn != null)
+                            {
+                                btn.Height = 0;
+                                btn.Visibility = Visibility.Collapsed;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
         }
 
         private static SolidColorBrush BrushOf(string hex)
