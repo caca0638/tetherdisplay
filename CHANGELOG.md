@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.3.6
+
+- Fixed the Windows 11 USB RNDIS freeze (`Microsoft-Windows-NDIS` Event ID `10400`) triggered by Apollo v0.4.6’s 128-fragment `WSASendMsg` scatter-gather payload when LAN stream encryption is enabled. Install & Repair now defaults to `lan_encryption_mode = 0` for direct point-to-point USB tethering (pairing/PIN stays HTTPS/TLS), warns with a one-click repair banner when an existing config uses `lan_encryption_mode != 0`, and adds `-EnableLanEncryption` (`lan_encryption_mode = 1`) for Wi-Fi/untrusted LANs (`-LegacyUnencrypted` remains as a compatible no-op).
+- Install & Repair sets Apollo’s bitrate cap to 40 Mbps when no cap is set or the cap is unlimited. Existing positive caps are preserved.
+- The PowerShell connector retries Artemis’s manual host form with Enter when the Add button is missing or the form stays open.
+- Clone-mode detection recognizes the SudoVDA `SMKD1CE` target on Windows 11 WDDM 3.2.
+
 ## v3.3.5
 
 - Fixed false stalled-link reports from USB tethering drivers such as Microsoft’s inbox RNDIS driver (`wceisvista.inf`). When the driver reports 0 bps, the wizard and PowerShell scripts check local USB reachability before rejecting the link. Diagnostics show both stall status and driver-reported speed.

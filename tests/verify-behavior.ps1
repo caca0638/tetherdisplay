@@ -16,7 +16,8 @@ $names = @("Test-RecordedAdapter", "Get-AdapterIPv4", "Get-AdapterDefaultRoutes"
     "Wait-UsbLinkReady", "Invoke-UsbLinkReset",
     "Add-StepResult", "Save-RunReport", "Set-TetherDisplayProfileCover",
     "Save-SettingKey", "Test-UsbLinkStalled", "Get-ValidUsbIp", "Test-UsbGatewayReachable", "Invoke-UsbPeerPing",
-    "ConvertFrom-ApolloRecoveryOutput", "Save-ApolloRecovery", "Restore-ApolloRecovery")
+    "ConvertFrom-ApolloRecoveryOutput", "Save-ApolloRecovery", "Restore-ApolloRecovery",
+    "Merge-ApolloBitrateLimit", "Get-ManagedLanEncryptionMode", "Submit-ArtemisHostAddress")
 $definitions = foreach ($file in $install, $connect) {
     $parseErrors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$parseErrors)
@@ -38,6 +39,43 @@ function Assert-Behavior($condition, $description) {
 
 $phone = [PSCustomObject]@{ Serial = "phone-a"; State = "device" }
 Assert-Behavior (-not (Resolve-TargetAdbDevice -Devices @($phone) -PinnedSerial "phone-b").Device) "A missing ADB pin cannot select another device"
+
+$bitrate = Merge-ApolloBitrateLimit @("fec_percentage = 20", "# max_bitrate = 60000")
+Assert-Behavior ($bitrate.EffectiveMaxBitrate -eq 40000 -and
+    ($bitrate.Lines -join "|") -ceq "fec_percentage = 20|# max_bitrate = 60000|max_bitrate = 40000") "Repair adds a 40 Mbps cap when no active cap is configured"
+$bitrate = Merge-ApolloBitrateLimit @("max_bitrate = 0 # current", "ping_timeout = 2500")
+Assert-Behavior ($bitrate.EffectiveMaxBitrate -eq 40000 -and
+    ($bitrate.Lines -join "|") -ceq "max_bitrate = 40000 # current|ping_timeout = 2500") "Repair replaces an unlimited cap and preserves its comment and surrounding settings"
+$bitrate = Merge-ApolloBitrateLimit @("max_bitrate = 60000 # custom", "max_bitrate = 0")
+Assert-Behavior ($bitrate.EffectiveMaxBitrate -eq 60000 -and
+    ($bitrate.Lines -join "|") -ceq "max_bitrate = 60000 # custom|max_bitrate = 0") "Repair preserves the first explicit positive cap used by Apollo 0.4.6"
+
+Assert-Behavior ((Get-ManagedLanEncryptionMode $false) -ceq "0") "Default USB install disables LAN encryption to avoid the Windows 11 RNDIS 128-WSABUF freeze"
+Assert-Behavior ((Get-ManagedLanEncryptionMode $true) -ceq "1") "Opt-in -EnableLanEncryption sets lan_encryption_mode = 1"
+
+& {
+    $field = "<node resource-id='com.limelight.noir:id/hostTextView' bounds='[0,0][20,20]'/>"
+    $button = "<node resource-id='com.limelight.noir:id/addPcButton' bounds='[20,20][40,40]'/>"
+    $tapForm = [xml]"<hierarchy>$field$button</hierarchy>"
+    $enterForm = [xml]"<hierarchy>$field</hierarchy>"
+    $hostGrid = [xml]"<hierarchy/>"
+    $screens = New-Object 'System.Collections.Generic.Queue[System.Xml.XmlDocument]'
+    $commands = New-Object 'System.Collections.Generic.List[string]'
+    function Get-UiXml($adb, $serial, $name) { $screens.Dequeue() }
+    function Invoke-AdbUiStep($adb, $serial, $command) { $commands.Add($command) }
+    function Start-Sleep { param($Seconds, $Milliseconds) }
+    foreach ($case in @(
+        @{ Forms = @($tapForm, $tapForm, $hostGrid); Submit = "shell input tap 30 30" },
+        @{ Forms = @($enterForm, $enterForm); Submit = "shell input keyevent 66" },
+        @{ Forms = @($tapForm, $tapForm, $enterForm); Submit = "shell input tap 30 30|shell input keyevent 66" }
+    )) {
+        $commands.Clear()
+        foreach ($screen in $case.Forms) { $screens.Enqueue($screen) }
+        Submit-ArtemisHostAddress "fixture-adb" "fixture-device" "192.0.2.43"
+        $expected = "shell input tap 10 10|shell input text 192.0.2.43|shell input keyevent 111|" + $case.Submit
+        Assert-Behavior ($screens.Count -eq 0 -and ($commands -join "|") -ceq $expected) "Artemis submits the host address using $($case.Submit)"
+    }
+}
 
 $adapter = [PSCustomObject]@{ Name = "Renamed"; InterfaceGuid = "fixture-guid"; InterfaceIndex = 7 }
 $record = [PSCustomObject]@{ Name = "Original"; InterfaceGuid = "fixture-guid" }
@@ -392,12 +430,31 @@ if (-not $PowerShellOnly) {
     }
     $apolloStatus.SudoVdaErrorCode = 0
 
+    Assert-Behavior ([TetherDisplay.Core.ApolloController]::ParseLanEncryptionMode("") -eq 0) "Empty config parses lan_encryption_mode as 0"
+    Assert-Behavior ([TetherDisplay.Core.ApolloController]::ParseLanEncryptionMode("lan_encryption_mode = 0") -eq 0) "Config with lan_encryption_mode = 0 parses as 0"
+    Assert-Behavior ([TetherDisplay.Core.ApolloController]::ParseLanEncryptionMode("lan_encryption_mode = 1") -eq 1) "Config with lan_encryption_mode = 1 parses as 1"
+    Assert-Behavior ([TetherDisplay.Core.ApolloController]::ParseLanEncryptionMode("lan_encryption_mode = 2") -eq 2) "Config with lan_encryption_mode = 2 parses as 2"
+    Assert-Behavior ([TetherDisplay.Core.ApolloController]::ParseLanEncryptionMode("lan_encryption_mode = 1`nlan_encryption_mode = 0") -eq 1) "ParseLanEncryptionMode uses the first assignment matching Apollo 0.4.6"
+    $encCheck = New-Object TetherDisplay.Core.ApolloStatus
+    Assert-Behavior (-not $encCheck.IsUsbEncryptionIncompatible) "Null lan_encryption_mode is not flagged as incompatible"
+    $encCheck.LanEncryptionMode = 0
+    Assert-Behavior (-not $encCheck.IsUsbEncryptionIncompatible) "lan_encryption_mode = 0 is not flagged as incompatible"
+    $encCheck.LanEncryptionMode = 1
+    Assert-Behavior ($encCheck.IsUsbEncryptionIncompatible) "lan_encryption_mode = 1 is flagged as USB-incompatible"
+    $encCheck.LanEncryptionMode = 2
+    Assert-Behavior ($encCheck.IsUsbEncryptionIncompatible) "lan_encryption_mode = 2 is flagged as USB-incompatible"
+
     $physicalPath = New-Object TetherDisplay.Core.CcdPathSummary -Property @{
         SourceAdapterLow = [uint32]10; SourceAdapterHigh = -2; SourceId = [uint32]1; IsApolloTarget = $false
     }
     $apolloPath = New-Object TetherDisplay.Core.CcdPathSummary -Property @{
         SourceAdapterLow = [uint32]10; SourceAdapterHigh = -2; SourceId = [uint32]1; IsApolloTarget = $true
     }
+    $gpuPath = '\\?\PCI#VEN_8086&DEV_46A6&SUBSYS_8A26103C&REV_0C#fixture'
+    $vdaPath = '\\?\DISPLAY#SMKD1CE#fixture&UID264#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}'
+    $panelPath = '\\?\DISPLAY#BOE0AAD#fixture&UID256#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}'
+    Assert-Behavior ([TetherDisplay.Core.DisplayMonitor]::IsApolloCcdTarget("S25FE", $vdaPath, $gpuPath, [string[]]@())) "Clone mode identifies SudoVDA by its SMKD1CE target on a physical GPU"
+    Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::IsApolloCcdTarget("Internal Display", $panelPath, $gpuPath, [string[]]@())) "A physical BOE panel on the same GPU is not an Apollo target"
     $activePaths = New-Object 'System.Collections.Generic.List[TetherDisplay.Core.CcdPathSummary]'
     Assert-Behavior (-not [TetherDisplay.Core.DisplayMonitor]::CanAttemptExtend($null, $null, $null) -and
         -not [TetherDisplay.Core.DisplayMonitor]::CanAttemptExtend($null, $null, $activePaths)) "Extend rejects unavailable or empty CCD paths without GDI displays"
@@ -481,7 +538,8 @@ if (-not $PowerShellOnly) {
     Assert-Behavior (-not ($privateValues | Where-Object { $report.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 })) "Diagnostics exclude all seeded private values"
     Assert-Behavior ($report -match '(?m)^AppVersion: 9\.8\.7\r?$' -and
         $report -match '(?m)^OS: Windows 11 26100\r?$' -and
-        $report -match '(?m)^SudoVDA: .*Present=True, ErrorCode=0, Healthy=True') "Diagnostics include application, OS and SudoVDA health"
+        $report -match '(?m)^Apollo: [^\r\n]*, LanEncryption=0\r?$' -and
+        $report -match '(?m)^SudoVDA: .*Present=True, ErrorCode=0, Healthy=True') "Diagnostics include application, OS, LAN encryption and SudoVDA health"
     Assert-Behavior ($report -match '(?m)^Display: .*Topology=Extend.*1920x1080.*PhysicalDisplays=2' -and
         $report -match '(?m)^USB: Found=True, MultipleAdapters=False' -and
         $report -match '(?m)^ADB: Found=True, Connected=True, SelectionRequired=False, DeviceCount=1') "Diagnostics include display, USB and ADB summaries"

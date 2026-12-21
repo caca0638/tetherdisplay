@@ -614,6 +614,17 @@ namespace TetherDisplay.Core
                         RunForDevice(adb, serial, string.Format("shell input tap {0} {1}", oc[0], oc[1]), 4000);
                         Thread.Sleep(2500);
                     }
+                    else
+                    {
+                        RunForDevice(adb, serial, "shell input keyevent 66", 4000);
+                        Thread.Sleep(2500);
+                    }
+                }
+                else
+                {
+                    // Fallback for landscape/IME layouts where addPcButton is obscured or absent
+                    RunForDevice(adb, serial, "shell input keyevent 66", 4000);
+                    Thread.Sleep(2500);
                 }
             }
 

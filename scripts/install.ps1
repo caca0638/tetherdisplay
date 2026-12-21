@@ -25,6 +25,7 @@ param(
     [switch]$UseDhcp,
     [switch]$SwitchUsbToDhcp,
     [switch]$ResetUsbLink,
+    [switch]$EnableLanEncryption,
     [switch]$LegacyUnencrypted,
     [switch]$RevertAll,
     [guid]$LegacyPowerScheme,
@@ -272,6 +273,31 @@ function Restore-ApolloRecovery($policy) {
         $exitCode = $proc.ExitCode
     }
     if ($exitCode -ne 0) { throw "Could not restore ApolloService recovery policy (exit $exitCode)." }
+}
+
+function Get-ManagedLanEncryptionMode([bool]$enableLanEncryption) {
+    if ($enableLanEncryption) { return "1" }
+    return "0"
+}
+
+function Merge-ApolloBitrateLimit([string[]]$lines) {
+    $lines = @($lines | ForEach-Object { $_ })
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        # Apollo 0.4.6 uses the first assignment when a key appears more than once.
+        if ($lines[$i] -cmatch '^[ \t]*max_bitrate[ \t]*=[ \t]*([^#]*?)[ \t]*(#.*)?$') {
+            $comment = $Matches[2]
+            [int]$configured = 0
+            if (-not [int]::TryParse($Matches[1], [ref]$configured) -or $configured -lt 0) {
+                return [PSCustomObject]@{ Lines = $lines; EffectiveMaxBitrate = "unknown" }
+            }
+            if ($configured -eq 0) {
+                $lines[$i] = if ($comment) { "max_bitrate = 40000 $comment" } else { "max_bitrate = 40000" }
+                $configured = 40000
+            }
+            return [PSCustomObject]@{ Lines = $lines; EffectiveMaxBitrate = $configured }
+        }
+    }
+    return [PSCustomObject]@{ Lines = $lines + "max_bitrate = 40000"; EffectiveMaxBitrate = 40000 }
 }
 
 function Set-TetherDisplayProfileCover($profile, [string]$coverPath) {
@@ -763,6 +789,7 @@ if (-not (Test-IsAdmin)) {
     if ($UseDhcp)              { $argParts += "-UseDhcp" }
     if ($SwitchUsbToDhcp)      { $argParts += "-SwitchUsbToDhcp" }
     if ($ResetUsbLink)         { $argParts += "-ResetUsbLink" }
+    if ($EnableLanEncryption)  { $argParts += "-EnableLanEncryption" }
     if ($LegacyUnencrypted)    { $argParts += "-LegacyUnencrypted" }
     if ($RevertAll)            { $argParts += "-RevertAll" }
     if ($NoPause)              { $argParts += "-NoPause" }
@@ -1102,7 +1129,7 @@ if ($apolloReady) {
             "fec_percentage"                 = "20"
             "min_threads"                    = "2"
             "ping_timeout"                   = "2500"
-            "lan_encryption_mode"            = $(if ($LegacyUnencrypted) { "0" } else { "1" })
+            "lan_encryption_mode"            = (Get-ManagedLanEncryptionMode $EnableLanEncryption.IsPresent)
         }
         if ($Encoder -ne "auto") {
             $managedKeys["encoder"] = $Encoder
@@ -1122,6 +1149,9 @@ if ($apolloReady) {
                 $lines = @($lines) + @("$k = $v")
             }
         }
+        $bitrateMerge = Merge-ApolloBitrateLimit $lines
+        $lines = $bitrateMerge.Lines
+
         # Non-destructive merge for apps.json
         $coverPath = Join-Path $rootDir "assets\TetherDisplay-cover.png"
         $existingApp = $appsJson.apps | Where-Object { $_.'virtual-display' -eq $true } | Select-Object -First 1
@@ -1155,7 +1185,7 @@ if ($apolloReady) {
         }
         Write-AtomicTextFile $confFile (($lines -join [Environment]::NewLine) + [Environment]::NewLine)
         Write-JsonFile $appsFile $appsJson
-        Add-StepResult $completedSteps "ApolloConfig" "Merged sunshine.conf (encrypted=$(-not $LegacyUnencrypted), ping_timeout=2500) & apps.json"
+        Add-StepResult $completedSteps "ApolloConfig" "Merged sunshine.conf (lan_encryption_mode=$($managedKeys['lan_encryption_mode']), max_bitrate=$($bitrateMerge.EffectiveMaxBitrate) Kbps, ping_timeout=2500) & apps.json"
     } catch {
         Write-Host "[FAIL] Apollo config update: $($_.Exception.Message)" -ForegroundColor Red
         Add-StepResult $failedSteps "ApolloConfig" $_.Exception.Message

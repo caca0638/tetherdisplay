@@ -53,6 +53,8 @@ Use **Copy Diagnostics** to include driver health, display topology, USB stall s
 
 Achievable refresh rate (`60` / `90` / up to `120 Hz`) and bitrate (up to `150 Mbps`) depend on your Android screen refresh rate, USB cable and controller throughput, PC GPU encoder, and Artemis client settings:
 
+Starting with v3.3.6, **Install & Repair** sets Apollo’s host bitrate cap to **40 Mbps** when the cap is missing or unlimited (existing positive caps are preserved) and defaults to `lan_encryption_mode = 0` for direct point-to-point USB tethering to avoid Apollo v0.4.6’s 128-`WSABUF` Windows 11 RNDIS (`NDIS 10400`) freeze. Pairing/PIN exchange stays over HTTPS/TLS; pass `-EnableLanEncryption` to `install.ps1` when streaming over Wi-Fi or an untrusted LAN. The table shows hardware-dependent upper limits.
+
 | Android Device Tier | Resolution | Frame Rate Ceiling | Bitrate Ceiling | Metered Network Bitrate |
 | :--- | :--- | :--- | :--- | :--- |
 | **Older Android 5–8 Phone / Tablet** | `720p` – `1080p` | `60 FPS` | `30 – 50 Mbps` | `50 Mbps` |

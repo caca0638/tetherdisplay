@@ -13,7 +13,7 @@ namespace TetherDisplay.Core
 {
     public sealed class ApolloController
     {
-        public const string AppVersion = "3.3.5";
+        public const string AppVersion = "3.3.6";
 
         private readonly string _rootDir;
         private const string ApolloConfigDir = @"C:\Program Files\Apollo\config";
@@ -314,6 +314,20 @@ namespace TetherDisplay.Core
             return false;
         }
 
+        public static int ParseLanEncryptionMode(string confContent)
+        {
+            if (string.IsNullOrEmpty(confContent)) return 0;
+            // Apollo 0.4.6 uses the first assignment when a key appears more than once.
+            var match = Regex.Match(confContent, @"^\s*lan_encryption_mode\s*=\s*(\d+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            if (match.Success)
+            {
+                int val;
+                if (int.TryParse(match.Groups[1].Value, out val) && val >= 0)
+                    return val;
+            }
+            return 0;
+        }
+
         public ApolloStatus Inspect()
         {
             var st = new ApolloStatus();
@@ -339,15 +353,17 @@ namespace TetherDisplay.Core
             {
                 string conf = Path.Combine(ApolloConfigDir, "sunshine.conf");
                 string apps = Path.Combine(ApolloConfigDir, "apps.json");
-                bool confOk = File.Exists(conf) &&
-                              File.ReadAllText(conf).IndexOf("dd_config_revert_on_disconnect = enabled", StringComparison.OrdinalIgnoreCase) >= 0;
+                string confText = File.Exists(conf) ? File.ReadAllText(conf) : "";
+                bool confOk = confText.IndexOf("dd_config_revert_on_disconnect = enabled", StringComparison.OrdinalIgnoreCase) >= 0;
                 bool appsOk = File.Exists(apps) &&
                               File.ReadAllText(apps).IndexOf("\"terminate-on-pause\"", StringComparison.OrdinalIgnoreCase) >= 0;
                 st.InstantDisconnectConfigured = confOk && appsOk;
+                st.LanEncryptionMode = ParseLanEncryptionMode(confText);
             }
             catch
             {
                 st.InstantDisconnectConfigured = false;
+                st.LanEncryptionMode = null;
             }
 
             st.HasActiveStreamSession = st.Running && IsApolloSessionLogActive();
@@ -817,11 +833,12 @@ namespace TetherDisplay.Core
             if (apollo != null)
             {
                 sb.AppendLine(string.Format(
-                    "Apollo: Installed={0}, Running={1}, ServiceState={2}, InstantDisconnect={3}",
+                    "Apollo: Installed={0}, Running={1}, ServiceState={2}, InstantDisconnect={3}, LanEncryption={4}",
                     apollo.Installed,
                     apollo.Running,
                     AllowListServiceState(apollo.ServiceState),
-                    apollo.InstantDisconnectConfigured));
+                    apollo.InstantDisconnectConfigured,
+                    apollo.LanEncryptionMode.HasValue ? apollo.LanEncryptionMode.Value.ToString() : "0"));
                 sb.AppendLine(string.Format(
                     "SudoVDA: Present={0}, ErrorCode={1}, Healthy={2}",
                     apollo.SudoVdaPresent,
@@ -830,7 +847,7 @@ namespace TetherDisplay.Core
             }
             else
             {
-                sb.AppendLine("Apollo: Installed=False, Running=False, ServiceState=Unknown, InstantDisconnect=False");
+                sb.AppendLine("Apollo: Installed=False, Running=False, ServiceState=Unknown, InstantDisconnect=False, LanEncryption=Unknown");
                 sb.AppendLine("SudoVDA: Present=False, ErrorCode=-1, Healthy=False");
             }
 

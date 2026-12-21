@@ -190,6 +190,8 @@ namespace TetherDisplay.Core
         public string VirtualProfileName { get; set; }
         public bool HasActiveStreamSession { get; set; }
         public bool InstantDisconnectConfigured { get; set; }
+        public int? LanEncryptionMode { get; set; }
+        public bool IsUsbEncryptionIncompatible { get { return LanEncryptionMode.HasValue && LanEncryptionMode.Value != 0; } }
         public bool SecondaryTaskbarHidden { get; set; }
         public bool SudoVdaPresent { get; set; }
         public int SudoVdaErrorCode { get; set; }

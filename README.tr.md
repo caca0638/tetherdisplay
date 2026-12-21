@@ -51,6 +51,8 @@ Hata bildirimi için **Teşhis Kopyala** ile sürücü durumunu, ekran topolojis
 
 Ulaşılabilen yenileme hızı (`60` / `90` / `120 Hz`'e kadar) ve bit hızı (`150 Mbps`'e kadar) telefon ekranının yenileme hızına, USB kablo/denetleyici bant genişliğine, PC GPU kodlayıcısına ve Artemis ayarlarına bağlı üst sınırlardır:
 
+v3.3.6’dan itibaren **Kur ve Onar**, Apollo’da bit hızı sınırı yoksa veya sınırsızsa sınırı **40 Mbps** olarak ayarlar (önceden ayarlanmış pozitif sınır korunur) ve doğrudan noktadan noktaya USB bağlantısında Apollo v0.4.6’nın Windows 11 RNDIS (`NDIS 10400`) donmasını tetikleyen 128-`WSABUF` paketlemesini önlemek için varsayılan olarak `lan_encryption_mode = 0` uygular. Eşleştirme ve PIN alışverişi HTTPS/TLS üzerinden korunmaya devam eder; Wi-Fi veya güvenilmeyen yerel ağlarda `install.ps1 -EnableLanEncryption` kullanabilirsiniz. Tablo, donanıma bağlı üst sınırları gösterir.
+
 | Cihaz Sınıfı | Çözünürlük | FPS Üst Sınırı | Bit Hızı Üst Sınırı | Tarifeli Ağ Bit Hızı |
 | :--- | :--- | :--- | :--- | :--- |
 | **Eski Android 5–8 Telefon / Tablet** | `720p` – `1080p` | `60 FPS` | `30 – 50 Mbps` | `50 Mbps` |

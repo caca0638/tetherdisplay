@@ -270,6 +270,36 @@ namespace TetherDisplay.Core
             return physicals.All(p => p.PosX != apollo.PosX || p.PosY != apollo.PosY);
         }
 
+        public static bool IsApolloCcdTarget(string friendlyName, string targetPath, string adapterPath, IEnumerable<string> vdaTokens)
+        {
+            if ((!string.IsNullOrEmpty(friendlyName) &&
+                    (friendlyName.IndexOf("SudoMaker", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     friendlyName.IndexOf("sudovda", StringComparison.OrdinalIgnoreCase) >= 0)) ||
+                (!string.IsNullOrEmpty(targetPath) &&
+                    (targetPath.IndexOf("SudoMaker", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     targetPath.IndexOf("sudovda", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     targetPath.IndexOf("DISPLAY#SMK", StringComparison.OrdinalIgnoreCase) >= 0)) ||
+                (!string.IsNullOrEmpty(adapterPath) &&
+                    (adapterPath.IndexOf("SudoMaker", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     adapterPath.IndexOf("sudovda", StringComparison.OrdinalIgnoreCase) >= 0)))
+            {
+                return true;
+            }
+
+            if (vdaTokens != null && !string.IsNullOrEmpty(adapterPath))
+            {
+                foreach (string tok in vdaTokens)
+                {
+                    if (!string.IsNullOrEmpty(tok) &&
+                        adapterPath.IndexOf(tok, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         public static bool TryGetActiveCcdPaths(out List<CcdPathSummary> summaries)
         {
             summaries = new List<CcdPathSummary>();
@@ -331,25 +361,7 @@ namespace TetherDisplay.Core
                         adapterPath = adapterInfo.adapterDevicePath ?? "";
                     }
 
-                    bool isApollo =
-                        friendlyName.IndexOf("SudoMaker", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        friendlyName.IndexOf("sudovda", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        targetPath.IndexOf("SudoMaker", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        targetPath.IndexOf("sudovda", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        adapterPath.IndexOf("SudoMaker", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        adapterPath.IndexOf("sudovda", StringComparison.OrdinalIgnoreCase) >= 0;
-
-                    if (!isApollo && vdaTokens.Count > 0 && !string.IsNullOrEmpty(adapterPath))
-                    {
-                        foreach (string tok in vdaTokens)
-                        {
-                            if (adapterPath.IndexOf(tok, StringComparison.OrdinalIgnoreCase) >= 0)
-                            {
-                                isApollo = true;
-                                break;
-                            }
-                        }
-                    }
+                    bool isApollo = IsApolloCcdTarget(friendlyName, targetPath, adapterPath, vdaTokens);
 
                     summaries.Add(new CcdPathSummary
                     {

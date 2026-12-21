@@ -1103,7 +1103,7 @@ namespace TetherDisplay.UI
             bool staleVda = s.IsStaleVirtualDisplay;
             bool canStop = active || staleVda;
             bool adbOn = _settings.AutoAdbEnabled;
-            bool hasWarning = staleVda || s.IsSubnetMismatch || (s.UsbNetwork.Found && (s.UsbNetwork.IsApipa || s.UsbNetwork.IsLinkStalled)) || !s.Apollo.Running || !s.Apollo.InstantDisconnectConfigured || !s.Apollo.SudoVdaHealthy;
+            bool hasWarning = staleVda || s.IsSubnetMismatch || (s.UsbNetwork.Found && (s.UsbNetwork.IsApipa || s.UsbNetwork.IsLinkStalled)) || !s.Apollo.Running || !s.Apollo.InstantDisconnectConfigured || !s.Apollo.SudoVdaHealthy || s.Apollo.IsUsbEncryptionIncompatible;
 
             // Header pill
             if (active)
@@ -1326,6 +1326,10 @@ namespace TetherDisplay.UI
             else if (!s.Apollo.SudoVdaHealthy)
             {
                 ShowAlert(Strings.T("alert_sudovda_missing"), Strings.T("alert_apply_btn"), async () => await RunInstallOrRevertAsync(false));
+            }
+            else if (s.Apollo.Installed && s.Apollo.IsUsbEncryptionIncompatible)
+            {
+                ShowAlert(Strings.T("alert_usb_enc_compat"), Strings.T("btn_fix_usb_compat"), async () => await RunInstallOrRevertAsync(false));
             }
             else if (adbOn && s.Android.SelectionRequired)
             {

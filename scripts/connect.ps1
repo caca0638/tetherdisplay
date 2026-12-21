@@ -498,6 +498,36 @@ function Get-UiXml($adb, $deviceSerial, $remoteName) {
     }
 }
 
+function Submit-ArtemisHostAddress($adb, $serial, [string]$usbIp) {
+    $hostField = "//node[@resource-id='com.limelight.noir:id/hostTextView']"
+    $addButton = "//node[@resource-id='com.limelight.noir:id/addPcButton']"
+    $form = Get-UiXml $adb $serial "aud_add.xml"
+    $field = if ($form) { $form.SelectSingleNode($hostField) } else { $null }
+    $fieldPoint = if ($field) { Get-CenterFromBounds $field.bounds } else { $null }
+    if (-not $fieldPoint) { return }
+
+    Invoke-AdbUiStep $adb $serial "shell input tap $($fieldPoint[0]) $($fieldPoint[1])"
+    Start-Sleep -Milliseconds 250
+    Invoke-AdbUiStep $adb $serial "shell input text $usbIp"
+    Start-Sleep -Milliseconds 250
+    Invoke-AdbUiStep $adb $serial "shell input keyevent 111"
+    Start-Sleep -Milliseconds 250
+
+    $form = Get-UiXml $adb $serial "aud_add.xml"
+    if (-not $form -or -not $form.SelectSingleNode($hostField)) { return }
+    $button = $form.SelectSingleNode($addButton)
+    $buttonPoint = if ($button) { Get-CenterFromBounds $button.bounds } else { $null }
+    if ($buttonPoint) {
+        Invoke-AdbUiStep $adb $serial "shell input tap $($buttonPoint[0]) $($buttonPoint[1])"
+        Start-Sleep -Seconds 3
+        $form = Get-UiXml $adb $serial "aud_add.xml"
+        if (-not $form -or -not $form.SelectSingleNode($hostField)) { return }
+    }
+
+    Invoke-AdbUiStep $adb $serial "shell input keyevent 66"
+    Start-Sleep -Seconds 3
+}
+
 function Find-HostCardPoint {
     param([xml]$Doc, [string]$ExpectedHostName)
     $result = [PSCustomObject]@{ Point = $null; IsAmbiguous = $false; AvailableHosts = @() }
@@ -735,25 +765,7 @@ function Connect-Once {
         }
         Start-Sleep -Seconds 1
 
-        $dAdd = Get-UiXml $adb $targetSerial "aud_add.xml"
-        if ($dAdd) {
-            $edit = $dAdd.SelectSingleNode("//node[@resource-id='com.limelight.noir:id/hostTextView']")
-            $ok   = $dAdd.SelectSingleNode("//node[@resource-id='com.limelight.noir:id/addPcButton']")
-            if ($edit) {
-                $ec = Get-CenterFromBounds $edit.bounds
-                Invoke-AdbUiStep $adb $targetSerial "shell input tap $($ec[0]) $($ec[1])"
-                Start-Sleep -Milliseconds 250
-                Invoke-AdbUiStep $adb $targetSerial "shell input text $usbIp"
-                Start-Sleep -Milliseconds 250
-                Invoke-AdbUiStep $adb $targetSerial "shell input keyevent 111"
-                Start-Sleep -Milliseconds 250
-            }
-            if ($ok) {
-                $oc = Get-CenterFromBounds $ok.bounds
-                Invoke-AdbUiStep $adb $targetSerial "shell input tap $($oc[0]) $($oc[1])"
-                Start-Sleep -Seconds 3
-            }
-        }
+        Submit-ArtemisHostAddress $adb $targetSerial $usbIp
     } else {
         Write-Host "[1/3] USB IP ($usbIp) already verified; opening Artemis PcView..." -ForegroundColor Cyan
         $rPc = Invoke-AdbDevice -AdbPath $adb -DeviceSerial $targetSerial -DeviceArgs "shell am start -f 0x14000000 -n com.limelight.noir/com.limelight.PcView" -TimeoutMs 6000
