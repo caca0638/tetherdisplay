@@ -47,6 +47,18 @@ Hata bildirimi için **Teşhis Kopyala** ile sürücü durumunu, ekran topolojis
 
 ---
 
+## Telefonsuz önizleme (v3.3.7)
+
+Kurulumda Türkçe veya İngilizceyi seçebilir, işlem tamamlanınca TetherDisplay’i başlatabilirsiniz. Sihirbazı telefonsuz denemek için kurulum klasöründe veya ZIP’i çıkardığınız klasörde PowerShell’i açın. Aşağıdaki komutları tek tek çalıştırın.
+
+```powershell
+.\TetherDisplay.exe --simulate clone
+.\TetherDisplay.exe --simulate stalled-usb
+.\TetherDisplay.exe --simulate extended
+```
+
+Önizlemeler örnek veriler kullanır. Yeni bir önizleme açmadan önce öncekini kapatın. 17 senaryoyu her iki dilde de pencere açmadan denetlemek için `(Start-Process .\TetherDisplay.exe -ArgumentList '--verify-ui' -Wait -PassThru).ExitCode` komutunu çalıştırın. Sonuç `0` ise arayüz kontrolleri geçmiştir. Gerçek USB bağlantısı ve görüntü aktarımı için cihaz gerekir.
+
 ## Donanıma Bağlı Ayarlar ve Test Ortamı
 
 Ulaşılabilen yenileme hızı (`60` / `90` / `120 Hz`'e kadar) ve bit hızı (`150 Mbps`'e kadar) telefon ekranının yenileme hızına, USB kablo/denetleyici bant genişliğine, PC GPU kodlayıcısına ve Artemis ayarlarına bağlı üst sınırlardır:

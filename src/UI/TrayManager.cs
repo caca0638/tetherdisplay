@@ -12,6 +12,9 @@ namespace TetherDisplay.UI
         private readonly NotifyIcon _notifyIcon;
         private readonly ToolStripMenuItem _openItem;
         private readonly ToolStripMenuItem _toggleItem;
+        private readonly ToolStripMenuItem _copyIpItem;
+        private readonly ToolStripMenuItem _diagItem;
+        private readonly ToolStripMenuItem _apolloUiItem;
         private readonly ToolStripMenuItem _amoledItem;
         private readonly ToolStripMenuItem _watchdogItem;
         private readonly ToolStripMenuItem _exitItem;
@@ -25,6 +28,9 @@ namespace TetherDisplay.UI
 
         public event Action OnShowRequested;
         public event Action OnToggleMonitorRequested;
+        public event Action OnCopyIpRequested;
+        public event Action OnDiagnosticsRequested;
+        public event Action OnOpenApolloUiRequested;
         public event Action OnAmoledBrightnessRequested;
         public event Action<bool> OnWatchdogToggled;
         public event Action OnExitRequested;
@@ -41,6 +47,18 @@ namespace TetherDisplay.UI
             _toggleItem = new ToolStripMenuItem(Strings.T("tray_start"));
             _toggleItem.Click += (s, e) => { if (OnToggleMonitorRequested != null) OnToggleMonitorRequested(); };
             menu.Items.Add(_toggleItem);
+
+            _copyIpItem = new ToolStripMenuItem(Strings.T("tray_copy_ip"));
+            _copyIpItem.Click += (s, e) => { if (OnCopyIpRequested != null) OnCopyIpRequested(); };
+            menu.Items.Add(_copyIpItem);
+
+            _diagItem = new ToolStripMenuItem(Strings.T("tray_diag"));
+            _diagItem.Click += (s, e) => { if (OnDiagnosticsRequested != null) OnDiagnosticsRequested(); };
+            menu.Items.Add(_diagItem);
+
+            _apolloUiItem = new ToolStripMenuItem(Strings.T("tray_apollo_ui"));
+            _apolloUiItem.Click += (s, e) => { if (OnOpenApolloUiRequested != null) OnOpenApolloUiRequested(); };
+            menu.Items.Add(_apolloUiItem);
 
             _amoledItem = new ToolStripMenuItem(Strings.T("tray_amoled"));
             _amoledItem.Click += (s, e) => { if (OnAmoledBrightnessRequested != null) OnAmoledBrightnessRequested(); };
@@ -86,6 +104,9 @@ namespace TetherDisplay.UI
             if (_disposed) return;
             _openItem.Text = Strings.T("tray_open");
             _toggleItem.Text = _lastActive ? Strings.T("tray_stop") : Strings.T("tray_start");
+            _copyIpItem.Text = Strings.T("tray_copy_ip");
+            _diagItem.Text = Strings.T("tray_diag");
+            _apolloUiItem.Text = Strings.T("tray_apollo_ui");
             _amoledItem.Text = Strings.T("tray_amoled");
             _watchdogItem.Text = Strings.T("tray_watchdog");
             _exitItem.Text = Strings.T("tray_exit");
@@ -139,24 +160,55 @@ namespace TetherDisplay.UI
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.Clear(Color.Transparent);
 
-                using (var bg = new SolidBrush(Color.FromArgb(22, 27, 38)))
-                using (var border = new Pen(Color.FromArgb(148, 163, 184), 2f))
+                bool drewAppIcon = false;
+                try
                 {
-                    g.FillRectangle(bg, 3, 5, 26, 18);
-                    g.DrawRectangle(border, 3, 5, 26, 18);
+                    string asmLoc = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                    if (!string.IsNullOrEmpty(asmLoc) && System.IO.File.Exists(asmLoc))
+                    {
+                        using (var appIcon = Icon.ExtractAssociatedIcon(asmLoc))
+                        {
+                            if (appIcon != null)
+                            {
+                                g.DrawIcon(appIcon, new Rectangle(0, 0, 32, 32));
+                                drewAppIcon = true;
+                            }
+                        }
+                    }
                 }
+                catch { }
 
-                using (var stand = new SolidBrush(Color.FromArgb(148, 163, 184)))
+                if (!drewAppIcon)
                 {
-                    g.FillRectangle(stand, 13, 23, 6, 3);
-                    g.FillRectangle(stand, 9, 26, 14, 2);
+                    using (var bg = new SolidBrush(Color.FromArgb(22, 27, 38)))
+                    using (var border = new Pen(Color.FromArgb(148, 163, 184), 2f))
+                    {
+                        g.FillRectangle(bg, 3, 5, 26, 18);
+                        g.DrawRectangle(border, 3, 5, 26, 18);
+                    }
+
+                    using (var stand = new SolidBrush(Color.FromArgb(148, 163, 184)))
+                    {
+                        g.FillRectangle(stand, 13, 23, 6, 3);
+                        g.FillRectangle(stand, 9, 26, 14, 2);
+                    }
+
+                    using (var glow = new SolidBrush(accentColor))
+                    {
+                        g.FillEllipse(glow, 11, 9, 10, 10);
+                    }
                 }
-
-                using (var glow = new SolidBrush(accentColor))
+                else
                 {
-                    g.FillEllipse(glow, 11, 9, 10, 10);
+                    using (var ring = new SolidBrush(Color.FromArgb(13, 17, 23)))
+                    using (var dot = new SolidBrush(accentColor))
+                    {
+                        g.FillEllipse(ring, 18, 18, 14, 14);
+                        g.FillEllipse(dot, 20, 20, 10, 10);
+                    }
                 }
 
                 IntPtr hIcon = bmp.GetHicon();

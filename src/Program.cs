@@ -41,6 +41,34 @@ namespace TetherDisplay
                 return 0;
             }
 
+            // Headless UI verification over all synthetic scenarios in TR & EN (zero hardware side effects)
+            if (args != null && args.Any(a => string.Equals(a, "--verify-ui", StringComparison.OrdinalIgnoreCase)))
+            {
+                var verifyApp = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                var verifyWindow = new MainWindow(rootDir, true, "disconnected", true);
+                int exitCode = verifyWindow.RunHeadlessUiVerification();
+                return exitCode;
+            }
+
+            // Interactive offline simulation preview (does not contend with running normal instance)
+            string simulateScenario = ParseSimulateArg(args);
+            if (simulateScenario != null)
+            {
+                TetherDisplay.Core.SystemSnapshot simSnap;
+                bool simAdb;
+                if (!TetherDisplay.Core.SimulationScenarios.TryBuildScenario(simulateScenario, out simSnap, out simAdb))
+                {
+                    LogFatal(new ArgumentException("Unknown --simulate scenario: " + simulateScenario + ". Valid: " +
+                        string.Join(", ", TetherDisplay.Core.SimulationScenarios.GetScenarioNames())));
+                    return 3;
+                }
+                var simApp = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+                var simWindow = new MainWindow(rootDir, false, simulateScenario, false);
+                simWindow.Show();
+                simApp.Run(simWindow);
+                return 0;
+            }
+
             bool startMinimized = args != null && args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
 
             bool createdNew;
@@ -106,6 +134,24 @@ namespace TetherDisplay
                 }
             }
             return 0;
+        }
+
+        private static string ParseSimulateArg(string[] args)
+        {
+            if (args == null) return null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i] ?? "";
+                if (string.Equals(a, "--simulate", StringComparison.OrdinalIgnoreCase))
+                {
+                    return (i + 1 < args.Length) ? args[i + 1] : "";
+                }
+                if (a.StartsWith("--simulate=", StringComparison.OrdinalIgnoreCase))
+                {
+                    return a.Substring("--simulate=".Length);
+                }
+            }
+            return null;
         }
 
         private static string ResolveRootDir()

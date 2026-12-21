@@ -40,6 +40,31 @@ function Assert-Behavior($condition, $description) {
 $phone = [PSCustomObject]@{ Serial = "phone-a"; State = "device" }
 Assert-Behavior (-not (Resolve-TargetAdbDevice -Devices @($phone) -PinnedSerial "phone-b").Device) "A missing ADB pin cannot select another device"
 
+# Read the UTF-8 BOM at the same boundary as install.ps1.
+& {
+    $fixture = [IO.Path]::GetTempFileName()
+    try {
+        $line = "`tmax_bitrate  =`t51000  # custom"
+        [IO.File]::WriteAllText($fixture, "$line`r`nmax_bitrate = 0`r`n", [Text.UTF8Encoding]::new($true))
+        $merged = Merge-ApolloBitrateLimit @(Get-Content -LiteralPath $fixture -Encoding UTF8)
+        Assert-Behavior ($merged.EffectiveMaxBitrate -eq 51000 -and $merged.Lines.Count -eq 2 -and
+            $merged.Lines[0] -ceq $line) "BOM, tabs and a duplicate key preserve the first positive cap"
+        $merged = Merge-ApolloBitrateLimit @("  max_bitrate`t= 0  # first", "max_bitrate = 65000")
+        Assert-Behavior ($merged.EffectiveMaxBitrate -eq 40000 -and
+            ($merged.Lines -join '|') -ceq 'max_bitrate = 40000 # first|max_bitrate = 65000') "Only the first unlimited cap changes"
+        if (-not $PowerShellOnly) {
+            foreach ($newline in "`r`n", "`n") {
+                $conf = "lan_encryption_mode = 2 # required" + $newline + "# lan_encryption_mode = 1"
+                [IO.File]::WriteAllText($fixture, $conf, [Text.UTF8Encoding]::new($true))
+                Assert-Behavior ([TetherDisplay.Core.ApolloController]::ParseLanEncryptionMode([IO.File]::ReadAllText($fixture)) -eq 2) "BOM config preserves required encryption with $($newline.Length)-character line endings"
+                Assert-Behavior ([TetherDisplay.Core.ApolloController]::ParseLanEncryptionMode("# lan_encryption_mode = 1$newline" + $conf) -eq 2) "Commented assignments are ignored"
+            }
+        }
+    } finally {
+        [IO.File]::Delete($fixture)
+    }
+}
+
 $bitrate = Merge-ApolloBitrateLimit @("fec_percentage = 20", "# max_bitrate = 60000")
 Assert-Behavior ($bitrate.EffectiveMaxBitrate -eq 40000 -and
     ($bitrate.Lines -join "|") -ceq "fec_percentage = 20|# max_bitrate = 60000|max_bitrate = 40000") "Repair adds a 40 Mbps cap when no active cap is configured"
@@ -793,6 +818,63 @@ try {
 }
 
 if ($PowerShellOnly) { return }
+
+& {
+    Add-Type -AssemblyName WindowsBase
+    $exe = (Resolve-Path -LiteralPath $ExePath).Path
+    $version = [IO.File]::ReadAllText((Join-Path $root 'VERSION')).Trim()
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+    Assert-Behavior ([TetherDisplay.Core.ApolloController]::AppVersion -ceq $version -and
+        $info.ProductVersion.StartsWith($version, [StringComparison]::Ordinal) -and
+        $info.FileVersion -ceq (($version -split '-', 2)[0] + '.0')) "Runtime and EXE metadata agree with VERSION"
+    $issues = [TetherDisplay.Core.Strings]::FindLocalizationIssues()
+    Assert-Behavior ($null -ne $issues -and $issues.Count -eq 0) "Localization issues must be empty ($($issues -join ', '))"
+    Assert-Behavior ([TetherDisplay.Core.Strings]::VerifyCompleteness() -eq 0) "TR and EN keys match"
+    Assert-Behavior ([TetherDisplay.Core.Strings]::VerifyPlaceholderParity() -eq 0) "TR and EN placeholders match"
+
+    foreach ($dimensions in '1366x728','1092x582','1280x693','960x513') {
+        $width, $height = $dimensions -split 'x'
+        $area = [System.Windows.Rect]::new(0, 0, [double]$width, [double]$height)
+        $size = [TetherDisplay.Core.UiStateEvaluator]::ComputeInitialWindowSize($area, 450, 820)
+        Assert-Behavior ($size.Width -gt 0 -and $size.Height -gt 0 -and $size.Width -le $area.Width -and
+            $size.Height -le $area.Height) "Initial window fits $dimensions"
+    }
+
+    $expected = @('disconnected','apollo-off','instant-off','sudovda-missing','usb-enc-warn','multi-adb',
+        'apipa','stalled-usb','subnet-mismatch-static','multi-usb','ready-pair','clone','extended',
+        'stale-vda','dpi-low','vpn-active','thermal-high')
+    $names = [TetherDisplay.Core.SimulationScenarios]::GetScenarioNames()
+    Assert-Behavior ($names.Count -eq 17 -and -not (Compare-Object $expected $names -CaseSensitive)) "Exactly 17 documented offline scenarios"
+    $alerts = @{
+        'apollo-off' = 'ApolloOff'; 'sudovda-missing' = 'SudoVdaUnhealthy'; 'usb-enc-warn' = 'UsbEncryptionIncompatible'
+        'stalled-usb' = 'UsbLinkStalled'; 'subnet-mismatch-static' = 'SubnetMismatchStatic'
+        'stale-vda' = 'StaleVirtualDisplay'; 'dpi-low' = 'LowDpi'; 'vpn-active' = 'VpnActive'; 'extended' = 'None'
+    }
+    $previous = [TetherDisplay.Core.Strings]::CurrentLang
+    $now = [DateTime]::UtcNow
+    try {
+        foreach ($lang in 'tr','en') {
+            [TetherDisplay.Core.Strings]::SetLanguage($lang)
+            foreach ($name in $expected) {
+                $snapshot = $null
+                $adbEnabled = $false
+                $ok = [TetherDisplay.Core.SimulationScenarios]::TryBuildScenario($name, [ref]$snapshot, [ref]$adbEnabled)
+                Assert-Behavior ($ok -and $null -ne $snapshot) "$lang/$name produces a snapshot"
+                $wizard = [TetherDisplay.Core.UiStateEvaluator]::EvaluateWizard($snapshot)
+                $alert = [TetherDisplay.Core.UiStateEvaluator]::EvaluateAlert($snapshot, $adbEnabled, '', [DateTime]::MinValue, $now)
+                Assert-Behavior ($wizard.StepDone.Count -eq 4 -and -not [string]::IsNullOrWhiteSpace($wizard.Message) -and
+                    $null -ne $alert) "$lang/$name evaluates the four-step wizard and alert"
+                if ($alerts.ContainsKey($name)) {
+                    Assert-Behavior ($alert.Kind.ToString() -ceq $alerts[$name]) "$lang/$name expected $($alerts[$name]), got $($alert.Kind)"
+                }
+            }
+        }
+    } finally {
+        [TetherDisplay.Core.Strings]::SetLanguage($previous)
+    }
+    $proc = Start-Process -FilePath $exe -ArgumentList '--verify-ui' -WindowStyle Hidden -Wait -PassThru
+    Assert-Behavior ($proc.ExitCode -eq 0) "Headless --verify-ui exits successfully (exit $($proc.ExitCode))"
+}
 
 $reportPath = Join-Path ([IO.Path]::GetTempPath()) ("aud-report-" + [guid]::NewGuid() + ".json")
 try {

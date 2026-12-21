@@ -5,6 +5,8 @@
 ---
 
 ## 1. Offline Runtime & Zero Telemetry
+
+In v3.3.7, `--simulate <scenario>` previews a synthetic snapshot without live polling. `--verify-ui` runs the offline UI checks without opening the application window. Neither mode needs USB debugging, administrator rights or a connected phone. A passing result covers simulated UI decisions only.
 * `TetherDisplay.exe` contains no `HttpClient`, `WebClient`, `WebRequest`, analytics, telemetry, or external URL calls.
 * The only URL referenced in `src/` is your own local Apollo web interface (`https://localhost:47990`).
 * [`scripts/install.ps1`](scripts/install.ps1) downloads a dependency only when setup needs its file and a trusted pin supplies an HTTPS URL. [`scripts/connect.ps1`](scripts/connect.ps1) uses cached files and separately installed tools.
@@ -55,6 +57,9 @@ Only when you explicitly enable **"Full Auto (ADB)"** does the app run local `ad
 * **LAN Stream Encryption (`lan_encryption_mode = 0` default for USB):** Starting with v3.3.6, **Install & Repair** sets `lan_encryption_mode = 0` by default for direct, physical point-to-point USB tethering. Apollo v0.4.6 sends 128 interleaved `WSABUF` fragments per `WSASendMsg(UDP_SEND_MSG_SIZE)` call when `lan_encryption_mode` is `1` or `2`, which triggers `usb0` frame errors and `Microsoft-Windows-NDIS` Event ID `10400` hardware resets on Windows 11 USB RNDIS drivers (`wceisvista.inf` and `ssudrnds.inf`). Pairing and PIN exchange remain protected by HTTPS/TLS on `https://localhost:47990`. If you stream over Wi-Fi or an untrusted LAN, pass `-EnableLanEncryption` to `install.ps1` to set `lan_encryption_mode = 1` (`-LegacyUnencrypted` is kept as a backward-compatible no-op).
 
 ## 4. CI Build Integrity & SHA-256 Verification
+
+The build reads `VERSION` and rejects mismatched release tags. CI compares file and product versions in both executables and runs `--verify-layout` and `--verify-ui` from the extracted ZIP. Version metadata identifies the release but cannot authenticate its publisher.
+
 Unsigned open-source binaries can trigger Windows SmartScreen warnings. You have two ways to establish trust:
 1. **Verify the official CI release.** Compare the installer or ZIP and the extracted `TetherDisplay.exe` against `SHA256SUMS.txt`. The Windows runner verifies the ZIP contents, including the Artemis cover. [.github/workflows/build.yml](.github/workflows/build.yml)
    ```powershell

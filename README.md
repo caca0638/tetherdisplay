@@ -49,6 +49,18 @@ Use **Copy Diagnostics** to include driver health, display topology, USB stall s
 
 ---
 
+## Preview without a phone (v3.3.7)
+
+Setup offers English and Turkish and lets you launch TetherDisplay when installation finishes. To preview the wizard without a phone, open PowerShell in the installation folder or extracted ZIP and run one command at a time.
+
+```powershell
+.\TetherDisplay.exe --simulate clone
+.\TetherDisplay.exe --simulate stalled-usb
+.\TetherDisplay.exe --simulate extended
+```
+
+These previews use sample data. Close the preview before opening another. To check all 17 scenarios in both languages without opening a window, run `(Start-Process .\TetherDisplay.exe -ArgumentList '--verify-ui' -Wait -PassThru).ExitCode`. A result of `0` means the UI checks passed. Live USB and streaming still require a device.
+
 ## Hardware-Dependent Settings & Test Baseline
 
 Achievable refresh rate (`60` / `90` / up to `120 Hz`) and bitrate (up to `150 Mbps`) depend on your Android screen refresh rate, USB cable and controller throughput, PC GPU encoder, and Artemis client settings:
@@ -81,11 +93,14 @@ tetherdisplay/
 ├── installer/
 │   └── TetherDisplay.iss         # Inno Setup per-machine installer (Program Files\TetherDisplay)
 ├── build.ps1                     # Zero-SDK C# build + -Package ZIP + -Installer Setup EXE
+├── VERSION                       # Application and installer release version
 ├── src/
 │   ├── Program.cs                # Single-instance Mutex, DPI, --minimized, --verify-layout
 │   ├── Core/
 │   │   ├── AppSettings.cs        # Local INI persistence, pinned serial & HKCU startup
 │   │   ├── Strings.cs            # Bilingual EN / TR localization
+│   │   ├── UiStateEvaluator.cs   # Wizard, alerts and window sizing
+│   │   ├── SimulationScenarios.cs # Offline sample snapshots
 │   │   ├── Models.cs             # Display, network, ADB & session state models
 │   │   ├── DisplayMonitor.cs     # Separates SudoMaker VDA from physical monitors
 │   │   ├── NetworkManager.cs     # Universal RNDIS / USB NCM & VPN detector

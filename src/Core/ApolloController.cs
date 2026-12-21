@@ -13,7 +13,7 @@ namespace TetherDisplay.Core
 {
     public sealed class ApolloController
     {
-        public const string AppVersion = "3.3.6";
+        public const string AppVersion = BuildMetadata.Version;
 
         private readonly string _rootDir;
         private const string ApolloConfigDir = @"C:\Program Files\Apollo\config";

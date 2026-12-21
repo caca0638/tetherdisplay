@@ -13,6 +13,29 @@ param(
 $ErrorActionPreference = "Stop"
 
 $rootDir = Split-Path -Parent $PSCommandPath
+$appVersion = [IO.File]::ReadAllText((Join-Path $rootDir 'VERSION')).Trim()
+if ($appVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+    throw "Invalid VERSION: $appVersion"
+}
+if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v(.+)$' -and $Matches[1] -cne $appVersion) {
+    throw "Tag $env:GITHUB_REF_NAME does not match VERSION $appVersion"
+}
+$fileVersion = ($appVersion -split '-', 2)[0] + '.0'
+$metadataPath = Join-Path ([IO.Path]::GetTempPath()) ("TetherDisplay-" + [guid]::NewGuid().ToString('N') + ".VersionInfo.g.cs")
+$metadata = @"
+using System.Reflection;
+[assembly: AssemblyTitle("TetherDisplay")]
+[assembly: AssemblyDescription("120 Hz Wired Android Virtual Monitor (100% Offline)")]
+[assembly: AssemblyCompany("TetherDisplay")]
+[assembly: AssemblyProduct("TetherDisplay")]
+[assembly: AssemblyCopyright("Copyright (c) TetherDisplay Contributors")]
+[assembly: AssemblyVersion("$fileVersion")]
+[assembly: AssemblyFileVersion("$fileVersion")]
+[assembly: AssemblyInformationalVersion("$appVersion")]
+namespace TetherDisplay.Core {
+    internal static class BuildMetadata { public const string Version = "$appVersion"; }
+}
+"@
 $csc     = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $wpfDir  = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
 $outExe  = Join-Path $rootDir "TetherDisplay.exe"
@@ -49,6 +72,9 @@ if (($Package -or $Installer) -and -not (Test-Path -LiteralPath $coverPath -Path
 }
 
 $sources = @(
+    $metadataPath,
+    (Join-Path $rootDir "src\Core\UiStateEvaluator.cs"),
+    (Join-Path $rootDir "src\Core\SimulationScenarios.cs"),
     (Join-Path $rootDir "src\Program.cs"),
     (Join-Path $rootDir "src\Core\Models.cs"),
     (Join-Path $rootDir "src\Core\AppSettings.cs"),
@@ -90,9 +116,14 @@ foreach ($r in $refs) { $argsList += "/reference:$r" }
 $argsList += $sources
 
 Write-Host "Building TetherDisplay.exe..." -ForegroundColor Cyan
-& $csc @argsList
-if ($LASTEXITCODE -ne 0) {
-    throw "Compilation failed with exit code $LASTEXITCODE"
+try {
+    [IO.File]::WriteAllText($metadataPath, $metadata)
+    & $csc @argsList
+    if ($LASTEXITCODE -ne 0) {
+        throw "Compilation failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    [IO.File]::Delete($metadataPath)
 }
 
 $fi = Get-Item $outExe
@@ -146,10 +177,8 @@ if ($Package) {
 if ($Installer) {
     $setupPath = Join-Path $distDir "TetherDisplay-Setup.exe"
     $issPath = Join-Path $rootDir "installer\TetherDisplay.iss"
-    $compilerArgs = @("/O$distDir", "/FTetherDisplay-Setup")
-    if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
-        $compilerArgs += "/DAppVersion=$($Matches[1])"
-    }
+    $compilerArgs = @("/O$distDir", "/FTetherDisplay-Setup", "/DAppVersion=$appVersion")
+    if ($appVersion.Contains('-')) { $compilerArgs += "/DNumericVersion=$fileVersion" }
     & $iscc @compilerArgs $issPath
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
         throw "Inno Setup did not produce TetherDisplay-Setup.exe (exit $LASTEXITCODE)."

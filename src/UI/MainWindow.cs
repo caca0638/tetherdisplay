@@ -25,6 +25,8 @@ namespace TetherDisplay.UI
         private readonly TrayManager _tray;
         private readonly DispatcherTimer _pollTimer;
         private readonly DispatcherTimer _extendConfirmTimer;
+        private readonly string _simulateScenario;
+        private readonly bool _headlessVerify;
 
         private bool _isBusy;
         private bool _isExtending;
@@ -133,25 +135,39 @@ namespace TetherDisplay.UI
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         public MainWindow(string rootDir, bool startMinimized)
+            : this(rootDir, startMinimized, null, false)
+        {
+        }
+
+        public MainWindow(string rootDir, bool startMinimized, string simulateScenario, bool headlessVerify)
         {
             _rootDir = rootDir;
             _exePath = System.IO.Path.Combine(rootDir, "TetherDisplay.exe");
-            _settings = AppSettings.Load();
+            _simulateScenario = string.IsNullOrWhiteSpace(simulateScenario) ? null : simulateScenario.Trim().ToLowerInvariant();
+            _headlessVerify = headlessVerify;
+            _settings = (_simulateScenario != null || _headlessVerify) ? new AppSettings() : AppSettings.Load();
             Strings.SetLanguage(_settings.Language);
 
             _adb = new AdbClient(rootDir);
             _apollo = new ApolloController(rootDir);
 
-            Title = "TetherDisplay";
-            Width = 450;
-            Height = 820;
-            MinHeight = 680;
+            Rect workArea = SystemParameters.WorkArea;
+            Size initSize = UiStateEvaluator.ComputeInitialWindowSize(workArea, 460, 820);
+            Title = _simulateScenario != null ? string.Format("TetherDisplay [SIM: {0}]", _simulateScenario) : "TetherDisplay";
+            Width = initSize.Width;
+            Height = initSize.Height;
+            MinWidth = workArea.Width > 0 ? Math.Min(400, workArea.Width) : 400;
+            MinHeight = workArea.Height > 0 ? Math.Min(460, workArea.Height) : 460;
+            if (workArea.Width > 0) MaxWidth = workArea.Width;
+            if (workArea.Height > 0) MaxHeight = workArea.Height;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = false;
             Background = BgCanvas;
-            ResizeMode = ResizeMode.CanMinimize;
+            ResizeMode = ResizeMode.CanResizeWithGrip;
             FontFamily = new FontFamily("Segoe UI");
+
+            if (_simulateScenario != null) _allowExit = true;
 
             try
             {
@@ -191,17 +207,52 @@ namespace TetherDisplay.UI
             ApplyStaticLanguage();
             SyncSettingsToCheckboxes();
 
-            _tray = new TrayManager();
-            _tray.OnShowRequested += () => Dispatcher.BeginInvoke(new Action(RestoreFromTray));
-            _tray.OnToggleMonitorRequested += () => Dispatcher.BeginInvoke(new Action(async () => await OnHeroToggleClickedAsync()));
-            _tray.OnAmoledBrightnessRequested += () => Dispatcher.BeginInvoke(new Action(async () => await OnAmoledBrightnessClickedAsync()));
-            _tray.OnWatchdogToggled += enabled => Dispatcher.BeginInvoke(new Action(() =>
+            PreviewKeyDown += (s, e) =>
             {
-                _settings.WatchdogEnabled = enabled;
-                _settings.Save();
-                SyncSettingsToCheckboxes();
-            }));
-            _tray.OnExitRequested += () => Dispatcher.BeginInvoke(new Action(ExitApplication));
+                if (e.Key == Key.Escape)
+                {
+                    if (_simulateScenario == null && !_headlessVerify)
+                    {
+                        Hide();
+                        e.Handled = true;
+                    }
+                }
+                else if (e.Key == Key.F5)
+                {
+                    if (_simulateScenario == null && !_headlessVerify)
+                    {
+                        e.Handled = true;
+                        var _ = RefreshStatusAsync();
+                    }
+                }
+                else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control)
+                {
+                    var tb = Keyboard.FocusedElement as TextBox;
+                    if (tb == null || tb.SelectionLength == 0)
+                    {
+                        CopyCurrentUsbIp();
+                        e.Handled = true;
+                    }
+                }
+            };
+
+            if (!_headlessVerify && _simulateScenario == null)
+            {
+                _tray = new TrayManager();
+                _tray.OnShowRequested += () => Dispatcher.BeginInvoke(new Action(RestoreFromTray));
+                _tray.OnToggleMonitorRequested += () => Dispatcher.BeginInvoke(new Action(async () => await OnHeroToggleClickedAsync()));
+                _tray.OnCopyIpRequested += () => Dispatcher.BeginInvoke(new Action(CopyCurrentUsbIp));
+                _tray.OnDiagnosticsRequested += () => Dispatcher.BeginInvoke(new Action(async () => await OnCopyDiagnosticsClickedAsync()));
+                _tray.OnOpenApolloUiRequested += () => Dispatcher.BeginInvoke(new Action(() => ApolloController.OpenApolloWebUi(false)));
+                _tray.OnAmoledBrightnessRequested += () => Dispatcher.BeginInvoke(new Action(async () => await OnAmoledBrightnessClickedAsync()));
+                _tray.OnWatchdogToggled += enabled => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _settings.WatchdogEnabled = enabled;
+                    _settings.Save();
+                    SyncSettingsToCheckboxes();
+                }));
+                _tray.OnExitRequested += () => Dispatcher.BeginInvoke(new Action(ExitApplication));
+            }
 
             _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             _pollTimer.Tick += async (s, e) => await RefreshStatusAsync();
@@ -209,8 +260,27 @@ namespace TetherDisplay.UI
             _extendConfirmTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _extendConfirmTimer.Tick += (s, e) => OnExtendConfirmTick();
 
+            if (_simulateScenario != null && !_headlessVerify)
+            {
+                SystemSnapshot simSnap;
+                bool simAdb;
+                if (SimulationScenarios.TryBuildScenario(_simulateScenario, out simSnap, out simAdb))
+                {
+                    _settings.AutoAdbEnabled = simAdb;
+                    SyncSettingsToCheckboxes();
+                    _lastSnapshot = simSnap;
+                    RenderSnapshot(simSnap);
+                }
+            }
+
             Loaded += async (s, e) =>
             {
+                if (_headlessVerify) return;
+                if (_simulateScenario != null)
+                {
+                    AppendLog(Strings.F("sim_badge_fmt", _simulateScenario));
+                    return;
+                }
                 if (!_pollTimer.IsEnabled)
                 {
                     AppendLog(Strings.T("log_ready"));
@@ -229,12 +299,12 @@ namespace TetherDisplay.UI
                 {
                     e.Cancel = true;
                     Hide();
-                    _tray.ShowBalloon("TetherDisplay", Strings.T("tray_minimized_msg"), System.Windows.Forms.ToolTipIcon.Info);
+                    if (_tray != null) _tray.ShowBalloon("TetherDisplay", Strings.T("tray_minimized_msg"), System.Windows.Forms.ToolTipIcon.Info);
                 }
                 else
                 {
-                    _pollTimer.Stop();
-                    _tray.Dispose();
+                    if (_pollTimer != null) _pollTimer.Stop();
+                    if (_tray != null) _tray.Dispose();
                 }
             };
         }
@@ -289,9 +359,9 @@ namespace TetherDisplay.UI
                 }
             }
             _allowExit = true;
-            _pollTimer.Stop();
-            _extendConfirmTimer.Stop();
-            _tray.Dispose();
+            if (_pollTimer != null) _pollTimer.Stop();
+            if (_extendConfirmTimer != null) _extendConfirmTimer.Stop();
+            if (_tray != null) _tray.Dispose();
             Close();
             Application.Current.Shutdown();
         }
@@ -370,15 +440,27 @@ namespace TetherDisplay.UI
                 BorderThickness = new Thickness(1)
             };
 
-            var rootStack = new Grid { Margin = new Thickness(16, 13, 16, 14) };
-            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0: Header
+            var outerGrid = new Grid();
+            outerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            outerGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var headerWrap = new Border { Padding = new Thickness(16, 13, 16, 0) };
+            var bodyScroller = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Padding = new Thickness(16, 0, 16, 14)
+            };
+
+            var rootStack = new Grid();
+            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0: Header (moved to outerGrid)
             rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 1: Alert Banner
             rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 2: Keep/Revert Bar
             rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 3: Guided Setup Wizard
             rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 4: Hero Card
             rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 5: Telemetry 2x2
             rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 6: Quick Tools
-            rootStack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 7: Log
+            rootStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 7: Log
 
             // === 0. HEADER (Draggable) ===
             var header = new Grid { Margin = new Thickness(0, 0, 0, 10), Background = Brushes.Transparent };
@@ -445,8 +527,9 @@ namespace TetherDisplay.UI
             Grid.SetColumn(winBtns, 1);
             header.Children.Add(winBtns);
 
-            Grid.SetRow(header, 0);
-            rootStack.Children.Add(header);
+            headerWrap.Child = header;
+            Grid.SetRow(headerWrap, 0);
+            outerGrid.Children.Add(headerWrap);
 
             // === 1. SMART ALERT BANNER ===
             _alertBanner = new Border
@@ -858,6 +941,8 @@ namespace TetherDisplay.UI
                 FontSize = 9.5,
                 IsReadOnly = true,
                 TextWrapping = TextWrapping.Wrap,
+                MinHeight = 96,
+                MaxHeight = 180,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto
             };
             logDock.Children.Add(_logBox);
@@ -866,7 +951,11 @@ namespace TetherDisplay.UI
             Grid.SetRow(logBorder, 7);
             rootStack.Children.Add(logBorder);
 
-            outerBorder.Child = rootStack;
+            bodyScroller.Content = rootStack;
+            Grid.SetRow(bodyScroller, 1);
+            outerGrid.Children.Add(bodyScroller);
+
+            outerBorder.Child = outerGrid;
             Content = outerBorder;
         }
 
@@ -1103,7 +1192,7 @@ namespace TetherDisplay.UI
             bool staleVda = s.IsStaleVirtualDisplay;
             bool canStop = active || staleVda;
             bool adbOn = _settings.AutoAdbEnabled;
-            bool hasWarning = staleVda || s.IsSubnetMismatch || (s.UsbNetwork.Found && (s.UsbNetwork.IsApipa || s.UsbNetwork.IsLinkStalled)) || !s.Apollo.Running || !s.Apollo.InstantDisconnectConfigured || !s.Apollo.SudoVdaHealthy || s.Apollo.IsUsbEncryptionIncompatible;
+            bool hasWarning = UiStateEvaluator.HasWarningState(s, adbOn);
 
             // Header pill
             if (active)
@@ -1310,63 +1399,33 @@ namespace TetherDisplay.UI
 
             _taskbarToggleBtn.Content = s.Apollo.SecondaryTaskbarHidden ? Strings.T("btn_taskbar_hidden") : Strings.T("btn_taskbar_shown");
 
-            // Smart contextual alert banner
-            if (!string.IsNullOrEmpty(_activePairingPin) && DateTime.UtcNow < _pairingPinExpiresUtc && !active)
+            // Smart contextual alert banner (pure decision via UiStateEvaluator)
+            var alert = UiStateEvaluator.EvaluateAlert(s, adbOn, _activePairingPin, _pairingPinExpiresUtc, DateTime.UtcNow);
+            if (alert.IsVisible)
             {
-                ShowAlert(Strings.F("alert_pin_fmt", _activePairingPin), Strings.T("alert_pin_btn"), () => ApolloController.OpenApolloWebUi(true));
-            }
-            else if (!s.Apollo.Installed || !s.Apollo.Running)
-            {
-                ShowAlert(Strings.T("alert_apollo_off"), Strings.T("alert_apollo_btn"), async () => await RunInstallOrRevertAsync(false));
-            }
-            else if (!s.Apollo.InstantDisconnectConfigured)
-            {
-                ShowAlert(Strings.T("alert_instant_off"), Strings.T("alert_apply_btn"), async () => await RunInstallOrRevertAsync(false));
-            }
-            else if (!s.Apollo.SudoVdaHealthy)
-            {
-                ShowAlert(Strings.T("alert_sudovda_missing"), Strings.T("alert_apply_btn"), async () => await RunInstallOrRevertAsync(false));
-            }
-            else if (s.Apollo.Installed && s.Apollo.IsUsbEncryptionIncompatible)
-            {
-                ShowAlert(Strings.T("alert_usb_enc_compat"), Strings.T("btn_fix_usb_compat"), async () => await RunInstallOrRevertAsync(false));
-            }
-            else if (adbOn && s.Android.SelectionRequired)
-            {
-                ShowAlert(Strings.T("alert_multi_adb"), Strings.T("alert_hide_btn"), HideAlert);
-            }
-            else if (s.UsbNetwork != null && s.UsbNetwork.Found && s.UsbNetwork.IsLinkStalled)
-            {
-                ShowAlert(Strings.T("alert_link_stalled"), Strings.T("btn_reset_usb"), async () => await OnResetUsbLinkClickedAsync());
-            }
-            else if (adbOn && s.IsSubnetMismatch)
-            {
-                if (s.UsbNetwork != null && s.UsbNetwork.IsStaticIp)
+                Action alertAction = null;
+                switch (alert.ActionKind)
                 {
-                    ShowAlert(
-                        Strings.F("alert_subnet_static_fmt", s.Android.PhoneUsbIp, s.UsbNetwork.IpAddress),
-                        Strings.T("btn_switch_dhcp"),
-                        async () => await OnSwitchUsbToDhcpClickedAsync());
+                    case AlertActionKind.OpenApolloPin:
+                        alertAction = () => ApolloController.OpenApolloWebUi(true);
+                        break;
+                    case AlertActionKind.RunInstallRepair:
+                        alertAction = async () => await RunInstallOrRevertAsync(false);
+                        break;
+                    case AlertActionKind.ResetUsbLink:
+                        alertAction = async () => await OnResetUsbLinkClickedAsync();
+                        break;
+                    case AlertActionKind.SwitchUsbToDhcp:
+                        alertAction = async () => await OnSwitchUsbToDhcpClickedAsync();
+                        break;
+                    case AlertActionKind.OpenWindowsDisplaySettings:
+                        alertAction = () => ApolloController.OpenWindowsDisplaySettings();
+                        break;
+                    default:
+                        alertAction = HideAlert;
+                        break;
                 }
-                else
-                {
-                    ShowAlert(
-                        Strings.F("alert_subnet_fmt", s.Android.PhoneUsbIp, s.UsbNetwork.IpAddress),
-                        Strings.T("alert_hide_btn"),
-                        HideAlert);
-                }
-            }
-            else if (staleVda)
-            {
-                ShowAlert(Strings.T("alert_stale_vda"), Strings.T("alert_hide_btn"), HideAlert);
-            }
-            else if (active && s.ApolloVirtualDisplay != null && s.ApolloVirtualDisplay.DpiPercent <= 105)
-            {
-                ShowAlert(Strings.T("alert_dpi"), Strings.T("alert_dpi_btn"), () => ApolloController.OpenWindowsDisplaySettings());
-            }
-            else if (s.UsbNetwork.IsVpnActive)
-            {
-                ShowAlert(Strings.F("alert_vpn_fmt", s.UsbNetwork.ActiveVpnName), Strings.T("alert_hide_btn"), HideAlert);
+                ShowAlert(alert.Message, alert.ButtonText, alertAction);
             }
             else
             {
@@ -1378,7 +1437,7 @@ namespace TetherDisplay.UI
                     ? string.Format("TetherDisplay - {0}x{1} {2}Hz", s.ApolloVirtualDisplay.Width, s.ApolloVirtualDisplay.Height, s.ApolloVirtualDisplay.RefreshRateHz)
                     : "TetherDisplay - " + (s.IsApolloCloned ? Strings.T("status_connected_cloned") : Strings.T("status_connected_attached")))
                 : (s.UsbNetwork.Found ? "TetherDisplay - " + s.UsbNetwork.IpAddress : "TetherDisplay");
-            _tray.UpdateState(canStop, hasWarning, tip, _settings.WatchdogEnabled, adbOn);
+            if (_tray != null) _tray.UpdateState(canStop, hasWarning, tip, _settings.WatchdogEnabled, adbOn);
 
             RenderWizard(s);
         }
@@ -1386,27 +1445,16 @@ namespace TetherDisplay.UI
         private void RenderWizard(SystemSnapshot s)
         {
             if (s == null) return;
-            bool step1Ok = ApolloController.IsStep1Ready(s.Apollo);
-            bool step2Ok = ApolloController.IsStep2Ready(s.UsbNetwork, s.IsSubnetMismatch);
-            bool step3Ok = step2Ok && s.IsAndroidSessionActive;
-            var allPhysDisplays = new System.Collections.Generic.List<DisplayInfo>();
-            if (s.PrimaryDisplay != null) allPhysDisplays.Add(s.PrimaryDisplay);
-            if (s.ApolloVirtualDisplay != null) allPhysDisplays.Add(s.ApolloVirtualDisplay);
-            if (s.OtherPhysicalDisplays != null) allPhysDisplays.AddRange(s.OtherPhysicalDisplays);
-            bool step4Ok = step3Ok && s.IsApolloExtended && DisplayMonitor.IsApolloIndependentOfAllPhysical(allPhysDisplays) && s.HasIndependentCcdSource;
-            bool allOk = step1Ok && step2Ok && step3Ok && step4Ok;
-
-            bool[] done = { step1Ok, step2Ok, step3Ok, step4Ok };
-            int activeIdx = !step1Ok ? 0 : (!step2Ok ? 1 : (!step3Ok ? 2 : (!step4Ok ? 3 : -1)));
+            var decision = UiStateEvaluator.EvaluateWizard(s);
 
             for (int i = 0; i < 4; i++)
             {
-                if (done[i])
+                if (decision.StepDone[i])
                 {
                     _wizardPills[i].Background = BrushOf("#064E3B");
                     _wizardPillTexts[i].Foreground = BrushOf("#6EE7B7");
                 }
-                else if (i == activeIdx)
+                else if (i == decision.ActiveStepIndex)
                 {
                     _wizardPills[i].Background = AccentAmberBg;
                     _wizardPillTexts[i].Foreground = BrushOf("#FCD34D");
@@ -1418,93 +1466,68 @@ namespace TetherDisplay.UI
                 }
             }
 
-            bool showBody = allOk ? _wizardUserExpanded : !_wizardUserCollapsed;
+            bool showBody = decision.AllDone ? _wizardUserExpanded : !_wizardUserCollapsed;
             _wizardBody.Visibility = showBody ? Visibility.Visible : Visibility.Collapsed;
             _wizardToggleBtn.Content = showBody ? Strings.T("wiz_toggle_hide") : Strings.T("wiz_toggle_show");
 
-            _wizRepairBtn.Visibility = Visibility.Collapsed;
-            _wizDhcpBtn.Visibility = Visibility.Collapsed;
-            _wizResetUsbBtn.Visibility = Visibility.Collapsed;
-            _wizCopyIpBtn.Visibility = Visibility.Collapsed;
-            _wizPinBtn.Visibility = Visibility.Collapsed;
-            _wizExtendBtn.Visibility = Visibility.Collapsed;
-            _wizScaleBtn.Visibility = Visibility.Collapsed;
+            _wizardStepText.Text = decision.Message;
+            _wizRepairBtn.Visibility = decision.ShowRepair ? Visibility.Visible : Visibility.Collapsed;
+            _wizDhcpBtn.Visibility = decision.ShowDhcp ? Visibility.Visible : Visibility.Collapsed;
+            _wizResetUsbBtn.Visibility = decision.ShowResetUsb ? Visibility.Visible : Visibility.Collapsed;
+            _wizCopyIpBtn.Visibility = decision.ShowCopyIp ? Visibility.Visible : Visibility.Collapsed;
+            _wizPinBtn.Visibility = decision.ShowPin ? Visibility.Visible : Visibility.Collapsed;
+            _wizExtendBtn.Visibility = decision.ShowExtend ? Visibility.Visible : Visibility.Collapsed;
+            _wizScaleBtn.Visibility = decision.ShowScale ? Visibility.Visible : Visibility.Collapsed;
+            _wizardActions.Visibility = decision.HasAnyAction ? Visibility.Visible : Visibility.Collapsed;
+        }
 
-            if (activeIdx == 0)
+        public int RunHeadlessUiVerification()
+        {
+            if (Strings.VerifyCompleteness() != 0 || Strings.VerifyPlaceholderParity() != 0)
+                return 10;
+
+            var workAreas = new[]
             {
-                bool onlyVdaIssue = s.Apollo != null && s.Apollo.Installed && s.Apollo.Running &&
-                                    s.Apollo.InstantDisconnectConfigured && !s.Apollo.SudoVdaHealthy;
-                if (onlyVdaIssue)
-                {
-                    _wizardStepText.Text = s.Apollo.SudoVdaPresent
-                        ? Strings.F("wiz_step1_vda_msg", s.Apollo.SudoVdaErrorCode)
-                        : Strings.T("wiz_step1_vda_missing");
-                }
-                else
-                {
-                    _wizardStepText.Text = Strings.T("wiz_step1_msg");
-                }
-                _wizRepairBtn.Visibility = Visibility.Visible;
+                new Rect(0, 0, 1366, 728),
+                new Rect(0, 0, 1092, 582),
+                new Rect(0, 0, 1280, 693),
+                new Rect(0, 0, 960, 513)
+            };
+            foreach (var wa in workAreas)
+            {
+                var sz = UiStateEvaluator.ComputeInitialWindowSize(wa, 460, 820);
+                if (sz.Width <= 0 || sz.Height <= 0 || sz.Width > wa.Width || sz.Height > wa.Height)
+                    return 11;
             }
-            else if (activeIdx == 1)
+
+            string prevLang = Strings.CurrentLang;
+            try
             {
-                if (s.UsbNetwork != null && s.UsbNetwork.Found && s.UsbNetwork.IsLinkStalled)
+                foreach (var lang in new[] { "tr", "en" })
                 {
-                    _wizardStepText.Text = Strings.T("wiz_step2_stalled");
-                    _wizResetUsbBtn.Visibility = Visibility.Visible;
-                }
-                else if (s.IsSubnetMismatch && s.UsbNetwork != null && s.Android != null &&
-                    !string.IsNullOrEmpty(s.UsbNetwork.IpAddress) && !string.IsNullOrEmpty(s.Android.PhoneUsbIp))
-                {
-                    if (s.UsbNetwork.IsStaticIp)
+                    Strings.SetLanguage(lang);
+                    ApplyStaticLanguage();
+                    foreach (var name in SimulationScenarios.GetScenarioNames())
                     {
-                        _wizardStepText.Text = Strings.F("wiz_step2_mismatch_static", s.UsbNetwork.IpAddress, s.Android.PhoneUsbIp);
-                        _wizDhcpBtn.Visibility = Visibility.Visible;
-                    }
-                    else
-                    {
-                        _wizardStepText.Text = Strings.F("wiz_step2_mismatch", s.Android.PhoneUsbIp, s.UsbNetwork.IpAddress);
+                        SystemSnapshot snap;
+                        bool adbOn;
+                        if (!SimulationScenarios.TryBuildScenario(name, out snap, out adbOn))
+                            return 12;
+                        _settings.AutoAdbEnabled = adbOn;
+                        SyncSettingsToCheckboxes();
+                        RenderSnapshot(snap);
+                        string diag = ApolloController.BuildSafeDiagnosticsReport(
+                            snap, ApolloController.AppVersion, "Windows 11 Verification", "", null, true);
+                        if (string.IsNullOrWhiteSpace(diag))
+                            return 13;
                     }
                 }
-                else
-                {
-                    _wizardStepText.Text = (s.UsbNetwork != null && s.UsbNetwork.MultipleAdaptersDetected)
-                        ? Strings.T("wiz_step2_multi")
-                        : Strings.T("wiz_step2_msg");
-                }
             }
-            else if (activeIdx == 2)
+            finally
             {
-                string ip = (s.UsbNetwork != null && !string.IsNullOrEmpty(s.UsbNetwork.IpAddress)) ? s.UsbNetwork.IpAddress : "";
-                string profileName = (s.Apollo != null && !string.IsNullOrWhiteSpace(s.Apollo.VirtualProfileName))
-                    ? s.Apollo.VirtualProfileName
-                    : "TetherDisplay";
-                _wizardStepText.Text = !string.IsNullOrEmpty(ip)
-                    ? Strings.F("wiz_step3_fmt", ip, profileName)
-                    : Strings.F("wiz_step3_wait", profileName);
-                _wizCopyIpBtn.Visibility = (!string.IsNullOrEmpty(ip) && !s.IsSubnetMismatch && (s.UsbNetwork == null || !s.UsbNetwork.IsLinkStalled)) ? Visibility.Visible : Visibility.Collapsed;
-                _wizPinBtn.Visibility = Visibility.Visible;
+                Strings.SetLanguage(prevLang);
             }
-            else if (activeIdx == 3)
-            {
-                _wizardStepText.Text = Strings.T("wiz_step4_msg");
-                _wizExtendBtn.Visibility = Visibility.Visible;
-                _wizScaleBtn.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                _wizardStepText.Text = Strings.T("wiz_done");
-                _wizScaleBtn.Visibility = Visibility.Visible;
-            }
-            _wizardActions.Visibility =
-                (_wizRepairBtn.Visibility == Visibility.Visible ||
-                 _wizDhcpBtn.Visibility == Visibility.Visible ||
-                 _wizResetUsbBtn.Visibility == Visibility.Visible ||
-                 _wizCopyIpBtn.Visibility == Visibility.Visible ||
-                 _wizPinBtn.Visibility == Visibility.Visible ||
-                 _wizExtendBtn.Visibility == Visibility.Visible ||
-                 _wizScaleBtn.Visibility == Visibility.Visible)
-                ? Visibility.Visible : Visibility.Collapsed;
+            return 0;
         }
 
         private async Task OnResetUsbLinkClickedAsync()
@@ -1641,17 +1664,113 @@ namespace TetherDisplay.UI
                         _apollo.IsManifestPresent());
                 });
 
-                Clipboard.SetText(report);
-                AppendLog(Strings.T("log_diag_copied"));
+                ShowDiagnosticsPreviewDialog(report);
             }
             catch (Exception ex)
             {
-                AppendLog("[WARN] Clipboard error: " + ex.Message);
+                AppendLog("[WARN] Diagnostics error: " + ex.Message);
             }
             finally
             {
                 _copyDiagBtn.IsEnabled = true;
             }
+        }
+
+        private void ShowDiagnosticsPreviewDialog(string report)
+        {
+            Rect wa = SystemParameters.WorkArea;
+            var dlg = new Window
+            {
+                Title = Strings.T("diag_preview_title"),
+                Owner = IsVisible ? this : null,
+                WindowStartupLocation = IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+                Width = wa.Width > 0 ? Math.Min(540, Math.Max(360, wa.Width - 40)) : 540,
+                Height = wa.Height > 0 ? Math.Min(430, Math.Max(300, wa.Height - 60)) : 430,
+                Background = BgCanvas,
+                Foreground = TextPrimary,
+                ResizeMode = ResizeMode.CanResize,
+                FontFamily = new FontFamily("Segoe UI")
+            };
+
+            var root = new DockPanel { Margin = new Thickness(16) };
+            var note = new TextBlock
+            {
+                Text = Strings.T("diag_preview_note"),
+                Foreground = TextMuted,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            DockPanel.SetDock(note, Dock.Top);
+            root.Children.Add(note);
+
+            var btnRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 12, 0, 0)
+            };
+            var copyBtn = new Button
+            {
+                Content = Strings.T("diag_preview_copy"),
+                Padding = new Thickness(14, 7, 14, 7),
+                Margin = new Thickness(0, 0, 8, 0),
+                Background = AccentBlue,
+                Foreground = TextPrimary,
+                BorderThickness = new Thickness(0),
+                FontWeight = FontWeights.SemiBold,
+                Cursor = Cursors.Hand
+            };
+            ApplyRoundedButtonTemplate(copyBtn, 6);
+            var closeBtn = new Button
+            {
+                Content = Strings.T("diag_preview_close"),
+                Padding = new Thickness(14, 7, 14, 7),
+                Background = BgCard,
+                Foreground = TextPrimary,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand
+            };
+            ApplyRoundedButtonTemplate(closeBtn, 6);
+
+            copyBtn.Click += (s, e) =>
+            {
+                try
+                {
+                    Clipboard.SetText(report);
+                    copyBtn.Content = Strings.T("diag_preview_copied_btn");
+                    AppendLog(Strings.T("log_diag_copied"));
+                }
+                catch (Exception ex)
+                {
+                    AppendLog("[WARN] Clipboard error: " + ex.Message);
+                }
+            };
+            closeBtn.Click += (s, e) => dlg.Close();
+            btnRow.Children.Add(copyBtn);
+            btnRow.Children.Add(closeBtn);
+            DockPanel.SetDock(btnRow, Dock.Bottom);
+            root.Children.Add(btnRow);
+
+            var previewBox = new TextBox
+            {
+                Text = report,
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.NoWrap,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Background = BgRecessed,
+                Foreground = BrushOf("#E5E7EB"),
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11,
+                Padding = new Thickness(10)
+            };
+            root.Children.Add(previewBox);
+            dlg.Content = root;
+            dlg.ShowDialog();
         }
 
         private void CopyCurrentUsbIp()

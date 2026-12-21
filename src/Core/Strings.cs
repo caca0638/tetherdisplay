@@ -118,6 +118,15 @@ namespace TetherDisplay.Core
             { "tray_amoled", "AMOLED %38 Parlaklık" },
             { "tray_watchdog", "Otomatik Tak-Çıkar (HDMI Modu)" },
             { "tray_exit", "Çıkış" },
+            { "tray_copy_ip", "USB IP Kopyala" },
+            { "tray_diag", "Teşhis Önizle / Kopyala" },
+            { "tray_apollo_ui", "Apollo Arayüzü (localhost:47990)" },
+            { "diag_preview_title", "Teşhis Özeti (Zero-PII Önizleme)" },
+            { "diag_preview_note", "Aşağıdaki metin panoya kopyalanacak özetin birebir aynısıdır. Seri no, IP, kullanıcı adı ve ham günlük içermez." },
+            { "diag_preview_copy", "Panoya Kopyala" },
+            { "diag_preview_copied_btn", "Kopyalandı ✓" },
+            { "diag_preview_close", "Kapat" },
+            { "sim_badge_fmt", "SİMÜLASYON · {0}" },
             { "tray_minimized_msg", "Arka planda tepside çalışıyor. Çıkmak için tepsi ikonuna sağ tıklayın." },
             { "thermal_title", "Yüksek Telefon Sıcaklığı Uyarısı" },
             { "thermal_msg_fmt", "Android cihaz sıcaklığı {0:0.0} °C seviyesine ulaştı! Ekran parlaklığını %38'e düşürmeniz önerilir." },
@@ -270,6 +279,15 @@ namespace TetherDisplay.Core
             { "tray_amoled", "AMOLED 38% Brightness" },
             { "tray_watchdog", "Plug & Play (HDMI Watchdog)" },
             { "tray_exit", "Exit" },
+            { "tray_copy_ip", "Copy USB IP" },
+            { "tray_diag", "Preview / Copy Diagnostics" },
+            { "tray_apollo_ui", "Apollo Web UI (localhost:47990)" },
+            { "diag_preview_title", "Diagnostics Summary (Zero-PII Preview)" },
+            { "diag_preview_note", "This is the exact sanitized text that will be copied. No serials, IPs, usernames, or raw logs are included." },
+            { "diag_preview_copy", "Copy to Clipboard" },
+            { "diag_preview_copied_btn", "Copied ✓" },
+            { "diag_preview_close", "Close" },
+            { "sim_badge_fmt", "SIMULATION · {0}" },
             { "tray_minimized_msg", "Running silently in System Tray. Right-click tray icon to Exit." },
             { "thermal_title", "High Device Temperature Warning" },
             { "thermal_msg_fmt", "Android device reached {0:0.0} °C! Lowering brightness to 38% is recommended." },
@@ -346,6 +364,59 @@ namespace TetherDisplay.Core
         public static string F(string key, params object[] args)
         {
             return string.Format(T(key), args);
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex PlaceholderRegex =
+            new System.Text.RegularExpressions.Regex(@"(?<!\{)\{(\d+)(?:,[^}:]+)?(?::[^}]+)?\}(?!\})",
+                System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        private static string ExtractPlaceholderSignature(string template)
+        {
+            if (string.IsNullOrEmpty(template)) return "";
+            string unescaped = template.Replace("{{", "").Replace("}}", "");
+            var indices = new SortedSet<int>();
+            foreach (System.Text.RegularExpressions.Match m in PlaceholderRegex.Matches(unescaped))
+            {
+                int idx;
+                if (int.TryParse(m.Groups[1].Value, out idx)) indices.Add(idx);
+            }
+            return string.Join(",", indices);
+        }
+
+        public static List<string> FindLocalizationIssues()
+        {
+            var issues = new List<string>();
+            foreach (var k in Tr.Keys)
+            {
+                if (!En.ContainsKey(k))
+                {
+                    issues.Add("Missing in EN: " + k);
+                    continue;
+                }
+                string trSig = ExtractPlaceholderSignature(Tr[k]);
+                string enSig = ExtractPlaceholderSignature(En[k]);
+                if (!string.Equals(trSig, enSig, StringComparison.Ordinal))
+                {
+                    issues.Add(string.Format("Placeholder mismatch for '{0}': TR=[{1}] EN=[{2}]", k, trSig, enSig));
+                }
+            }
+            foreach (var k in En.Keys)
+            {
+                if (!Tr.ContainsKey(k)) issues.Add("Missing in TR: " + k);
+            }
+            return issues;
+        }
+
+        public static int VerifyPlaceholderParity()
+        {
+            int mismatches = 0;
+            foreach (var k in Tr.Keys)
+            {
+                if (!En.ContainsKey(k)) continue;
+                if (!string.Equals(ExtractPlaceholderSignature(Tr[k]), ExtractPlaceholderSignature(En[k]), StringComparison.Ordinal))
+                    mismatches++;
+            }
+            return mismatches;
         }
 
         public static int VerifyCompleteness()

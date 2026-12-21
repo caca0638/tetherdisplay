@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.3.7
+
+- Preview 17 simulated Windows states with `--simulate <scenario>` without connecting a phone. The wizard and alerts share the same decision logic as the live app.
+- Added `--verify-ui` and regression checks for English and Turkish messages, format placeholders, small work areas and Apollo configuration files.
+- The installer now supports English and Turkish and offers to launch TetherDisplay after setup. Windows version metadata comes from `VERSION`, and CI checks both executables against it.
+
 ## v3.3.6
 
 - Fixed the Windows 11 USB RNDIS freeze (`Microsoft-Windows-NDIS` Event ID `10400`) triggered by Apollo v0.4.6’s 128-fragment `WSASendMsg` scatter-gather payload when LAN stream encryption is enabled. Install & Repair now defaults to `lan_encryption_mode = 0` for direct point-to-point USB tethering (pairing/PIN stays HTTPS/TLS), warns with a one-click repair banner when an existing config uses `lan_encryption_mode != 0`, and adds `-EnableLanEncryption` (`lan_encryption_mode = 1`) for Wi-Fi/untrusted LANs (`-LegacyUnencrypted` remains as a compatible no-op).

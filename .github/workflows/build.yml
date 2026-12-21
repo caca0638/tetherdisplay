@@ -41,10 +41,10 @@ jobs:
           }
           Write-Host "[OK] No external URL or HTTP API patterns matched in src/"
 
-      - name: Check the application icon and Artemis cover
+      - name: Check VERSION, application icon and Artemis cover
         shell: pwsh
         run: |
-          foreach ($asset in "assets/TetherDisplay.ico", "assets/TetherDisplay-cover.png") {
+          foreach ($asset in "VERSION", "assets/TetherDisplay.ico", "assets/TetherDisplay-cover.png") {
             if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing $asset" }
             git ls-files --error-unmatch -- $asset
             if ($LASTEXITCODE -ne 0) { throw "$asset must be tracked" }
@@ -77,6 +77,14 @@ jobs:
           if (-not (Test-Path ".\dist\TetherDisplay-Setup.exe" -PathType Leaf)) { exit 1 }
           if (-not (Test-Path ".\dist\SHA256SUMS.txt")) { exit 1 }
           Get-Content ".\dist\SHA256SUMS.txt"
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          $fileVersion = ($version -split '-', 2)[0] + '.0'
+          foreach ($binary in '.\TetherDisplay.exe', '.\dist\TetherDisplay-Setup.exe') {
+            $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $binary).Path)
+            if ($info.FileVersion -cne $fileVersion -or $info.ProductVersion -cne $version) {
+              throw "$binary has file $($info.FileVersion), product $($info.ProductVersion). Expected $fileVersion and $version."
+            }
+          }
 
       - name: Verify ZIP extraction in clean directory
         shell: pwsh
@@ -111,10 +119,11 @@ jobs:
             }
           }
 
-          # Launch EXE from clean directory with --verify-layout so it confirms it finds scripts/install.ps1
-          $proc = Start-Process -FilePath $exePath -ArgumentList "--verify-layout" -WindowStyle Hidden -Wait -PassThru
-          if ($proc.ExitCode -ne 0) {
-            throw "TetherDisplay.exe --verify-layout failed with exit code $($proc.ExitCode)"
+          foreach ($check in '--verify-layout', '--verify-ui') {
+            $proc = Start-Process -FilePath $exePath -WorkingDirectory $cleanDir -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
+            if ($proc.ExitCode -ne 0) {
+              throw "TetherDisplay.exe $check failed with exit code $($proc.ExitCode)"
+            }
           }
 
           # Verify via reflection that ApolloController resolves the exact install.ps1 inside $cleanDir
@@ -130,11 +139,11 @@ jobs:
         shell: powershell
         run: .\tests\verify-behavior.ps1 -ExePath .\TetherDisplay.exe
 
-      - name: Ensure the build left the artwork unchanged
+      - name: Ensure the build left VERSION and artwork unchanged
         shell: pwsh
         run: |
-          git diff --exit-code HEAD -- assets/TetherDisplay.ico assets/TetherDisplay-cover.png
-          if ($LASTEXITCODE -ne 0) { throw "The build modified checked-in artwork" }
+          git diff --exit-code HEAD -- VERSION assets/TetherDisplay.ico assets/TetherDisplay-cover.png
+          if ($LASTEXITCODE -ne 0) { throw "The build modified VERSION or checked-in artwork" }
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
