@@ -81,8 +81,10 @@ jobs:
           $fileVersion = ($version -split '-', 2)[0] + '.0'
           foreach ($binary in '.\TetherDisplay.exe', '.\dist\TetherDisplay-Setup.exe') {
             $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $binary).Path)
-            if ($info.FileVersion -cne $fileVersion -or $info.ProductVersion -cne $version) {
-              throw "$binary has file $($info.FileVersion), product $($info.ProductVersion). Expected $fileVersion and $version."
+            $actualFile = ([string]$info.FileVersion).Trim()
+            $actualProduct = ([string]$info.ProductVersion).Trim()
+            if ($actualFile -cne $fileVersion -or $actualProduct -cne $version) {
+              throw "$binary has file '$actualFile', product '$actualProduct'. Expected '$fileVersion' and '$version'."
             }
           }
 
