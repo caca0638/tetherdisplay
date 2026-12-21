@@ -111,6 +111,7 @@ namespace TetherDisplay.UI
         private Button _taskbarToggleBtn;
         private Button _dpiBtn;
         private Button _repairBtn;
+        private Button _advSettingsBtn;
         private Button _revertBtn;
         private TextBlock _logTitleText;
         private Button _copyDiagBtn;
@@ -244,6 +245,7 @@ namespace TetherDisplay.UI
                 _tray.OnCopyIpRequested += () => Dispatcher.BeginInvoke(new Action(CopyCurrentUsbIp));
                 _tray.OnDiagnosticsRequested += () => Dispatcher.BeginInvoke(new Action(async () => await OnCopyDiagnosticsClickedAsync()));
                 _tray.OnOpenApolloUiRequested += () => Dispatcher.BeginInvoke(new Action(() => ApolloController.OpenApolloWebUi(false)));
+                _tray.OnAdvancedSettingsRequested += () => Dispatcher.BeginInvoke(new Action(ShowAdvancedSettingsDialog));
                 _tray.OnAmoledBrightnessRequested += () => Dispatcher.BeginInvoke(new Action(async () => await OnAmoledBrightnessClickedAsync()));
                 _tray.OnWatchdogToggled += enabled => Dispatcher.BeginInvoke(new Action(() =>
                 {
@@ -403,6 +405,7 @@ namespace TetherDisplay.UI
             _amoledBtn.Content = Strings.T("btn_amoled");
             _dpiBtn.Content = Strings.T("btn_dpi");
             _repairBtn.Content = Strings.T("btn_repair");
+            _advSettingsBtn.Content = Strings.T("btn_adv_settings");
             _revertBtn.Content = Strings.T("btn_revert");
             _logTitleText.Text = Strings.T("log_title");
             _copyDiagBtn.Content = Strings.T("btn_copy_diag");
@@ -873,12 +876,18 @@ namespace TetherDisplay.UI
             _repairBtn.Click += async (s, e) => await RunInstallOrRevertAsync(false);
             Grid.SetRow(_repairBtn, 2); Grid.SetColumn(_repairBtn, 2); toolsGrid.Children.Add(_repairBtn);
 
+            _advSettingsBtn = CreateToolButton("");
+            _advSettingsBtn.Height = 30;
+            _advSettingsBtn.Click += (s, e) => ShowAdvancedSettingsDialog();
+            Grid.SetRow(_advSettingsBtn, 4); Grid.SetColumn(_advSettingsBtn, 0);
+            toolsGrid.Children.Add(_advSettingsBtn);
+
             _revertBtn = CreateToolButton("");
             _revertBtn.Height = 30;
             _revertBtn.Foreground = TextMuted;
             _revertBtn.Background = BrushOf("#131823");
             _revertBtn.Click += async (s, e) => await OnRevertAllClickedAsync();
-            Grid.SetRow(_revertBtn, 4); Grid.SetColumn(_revertBtn, 0); Grid.SetColumnSpan(_revertBtn, 3);
+            Grid.SetRow(_revertBtn, 4); Grid.SetColumn(_revertBtn, 2);
             toolsGrid.Children.Add(_revertBtn);
 
             Grid.SetRow(toolsGrid, 6);
@@ -984,7 +993,20 @@ namespace TetherDisplay.UI
 
         private async Task RunInstallOrRevertAsync(bool isRevert)
         {
+            await RunInstallOrRevertAsync(isRevert, null, false);
+        }
+
+        private async Task RunInstallOrRevertAsync(bool isRevert, ApolloManagedOptions options, bool skipPreview)
+        {
             if (_isBusy) return;
+            if (!isRevert && !skipPreview)
+            {
+                if (!ShowRepairPreviewDialog(options))
+                {
+                    AppendLog(Strings.T("rep_cancelled_log"));
+                    return;
+                }
+            }
             _isBusy = true;
             _repairBtn.IsEnabled = false;
             _revertBtn.IsEnabled = false;
@@ -1014,7 +1036,7 @@ namespace TetherDisplay.UI
 
                 var res = await Task.Run(() => isRevert
                     ? _apollo.RunRevertAllElevated()
-                    : _apollo.RunInstallAndRepairElevated(adapter));
+                    : _apollo.RunInstallAndRepairElevated(adapter, options));
 
                 AppendLog((res.Success ? "[OK] " : "[INFO/FAIL] ") + res.Message);
 
@@ -1521,7 +1543,26 @@ namespace TetherDisplay.UI
                         if (string.IsNullOrWhiteSpace(diag))
                             return 13;
                     }
+
+                    var preview = ApolloConfigPlanner.BuildPreview(
+                        "sunshine_name = SimPC\nmax_bitrate = 60000\n",
+                        "{\"apps\":[{\"name\":\"TetherDisplay\",\"virtual-display\":true}]}",
+                        new ApolloManagedOptions { Encoder = "auto", MaxBitrateKbps = 0, LanEncryptionEnabled = false });
+                    if (string.IsNullOrWhiteSpace(preview.FormatReport()))
+                        return 14;
                 }
+
+                var prim = new DisplayInfo { PosX = 0, PosY = 0, Width = 1920, Height = 1080 };
+                var targ = new DisplayInfo { Width = 2340, Height = 1080 };
+                int px, py;
+                DisplayMonitor.ComputePlacementOrigin(prim, targ, DisplayPlacementSide.Right, out px, out py);
+                if (px != 1920 || py != 0) return 15;
+                DisplayMonitor.ComputePlacementOrigin(prim, targ, DisplayPlacementSide.Left, out px, out py);
+                if (px != -2340 || py != 0) return 15;
+                DisplayMonitor.ComputePlacementOrigin(prim, targ, DisplayPlacementSide.Top, out px, out py);
+                if (px != 0 || py != -1080) return 15;
+                DisplayMonitor.ComputePlacementOrigin(prim, targ, DisplayPlacementSide.Bottom, out px, out py);
+                if (px != 0 || py != 1080) return 15;
             }
             finally
             {
@@ -1773,6 +1814,302 @@ namespace TetherDisplay.UI
             dlg.ShowDialog();
         }
 
+        private bool ShowRepairPreviewDialog(ApolloManagedOptions options)
+        {
+            string confText, appsText;
+            _apollo.ReadCurrentApolloConfigFiles(out confText, out appsText);
+            var preview = ApolloConfigPlanner.BuildPreview(confText, appsText, options);
+            string report = preview.FormatReport();
+
+            Rect wa = SystemParameters.WorkArea;
+            var dlg = new Window
+            {
+                Title = Strings.T("rep_preview_title"),
+                Owner = IsVisible ? this : null,
+                WindowStartupLocation = IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+                Width = wa.Width > 0 ? Math.Min(560, Math.Max(380, wa.Width - 40)) : 560,
+                Height = wa.Height > 0 ? Math.Min(460, Math.Max(320, wa.Height - 60)) : 460,
+                Background = BgCanvas,
+                Foreground = TextPrimary,
+                ResizeMode = ResizeMode.CanResize,
+                FontFamily = new FontFamily("Segoe UI")
+            };
+
+            var root = new DockPanel { Margin = new Thickness(16) };
+            var note = new TextBlock
+            {
+                Text = Strings.T("rep_preview_note"),
+                Foreground = TextMuted,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            DockPanel.SetDock(note, Dock.Top);
+            root.Children.Add(note);
+
+            var btnRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 12, 0, 0)
+            };
+            var confirmBtn = new Button
+            {
+                Content = Strings.T("rep_preview_confirm"),
+                Padding = new Thickness(14, 7, 14, 7),
+                Margin = new Thickness(0, 0, 8, 0),
+                Background = AccentGreen,
+                Foreground = TextPrimary,
+                BorderThickness = new Thickness(0),
+                FontWeight = FontWeights.SemiBold,
+                Cursor = Cursors.Hand
+            };
+            ApplyRoundedButtonTemplate(confirmBtn, 6);
+            var cancelBtn = new Button
+            {
+                Content = Strings.T("rep_preview_cancel"),
+                Padding = new Thickness(14, 7, 14, 7),
+                Background = BgCard,
+                Foreground = TextPrimary,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand
+            };
+            ApplyRoundedButtonTemplate(cancelBtn, 6);
+            confirmBtn.Click += (s, e) => { dlg.DialogResult = true; dlg.Close(); };
+            cancelBtn.Click += (s, e) => { dlg.DialogResult = false; dlg.Close(); };
+            btnRow.Children.Add(confirmBtn);
+            btnRow.Children.Add(cancelBtn);
+            DockPanel.SetDock(btnRow, Dock.Bottom);
+            root.Children.Add(btnRow);
+
+            var box = new TextBox
+            {
+                Text = report,
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.Wrap,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Background = BgRecessed,
+                Foreground = BrushOf("#E5E7EB"),
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11,
+                Padding = new Thickness(10)
+            };
+            root.Children.Add(box);
+            dlg.Content = root;
+            bool? result = dlg.ShowDialog();
+            return result == true;
+        }
+
+        private void ShowAdvancedSettingsDialog()
+        {
+            string confText, appsText;
+            _apollo.ReadCurrentApolloConfigFiles(out confText, out appsText);
+            var current = ApolloConfigPlanner.ReadCurrentSettings(confText);
+            var currentSide = DisplayMonitor.ParsePlacementSide(_settings.ExtendSide);
+
+            Rect wa = SystemParameters.WorkArea;
+            var dlg = new Window
+            {
+                Title = Strings.T("adv_title"),
+                Owner = IsVisible ? this : null,
+                WindowStartupLocation = IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+                Width = wa.Width > 0 ? Math.Min(480, Math.Max(380, wa.Width - 40)) : 480,
+                Height = wa.Height > 0 ? Math.Min(540, Math.Max(380, wa.Height - 60)) : 540,
+                Background = BgCanvas,
+                Foreground = TextPrimary,
+                ResizeMode = ResizeMode.CanResize,
+                FontFamily = new FontFamily("Segoe UI")
+            };
+
+            var scroller = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            var stack = new StackPanel { Margin = new Thickness(18) };
+
+            stack.Children.Add(new TextBlock
+            {
+                Text = Strings.T("adv_subtitle"),
+                Foreground = TextMuted,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 14)
+            });
+
+            // Bitrate cap
+            stack.Children.Add(new TextBlock { Text = Strings.T("adv_bitrate_lbl"), Foreground = TextPrimary, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 5) });
+            var bitrateAutoRb = new RadioButton { Content = Strings.T("adv_bitrate_auto"), Foreground = TextPrimary, FontSize = 11, Margin = new Thickness(0, 0, 0, 4), IsChecked = current.MaxBitrateKbps <= 0 };
+            var bitrateCustomRb = new RadioButton { Content = Strings.T("adv_bitrate_custom"), Foreground = TextPrimary, FontSize = 11, Margin = new Thickness(0, 0, 0, 4), IsChecked = current.MaxBitrateKbps > 0 };
+            var bitrateBox = new TextBox
+            {
+                Text = current.MaxBitrateKbps > 0 ? current.MaxBitrateKbps.ToString() : "40000",
+                Width = 140,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(6, 4, 6, 4),
+                Margin = new Thickness(20, 0, 0, 4),
+                Background = BgRecessed,
+                Foreground = TextPrimary,
+                BorderBrush = BorderSubtle,
+                IsEnabled = current.MaxBitrateKbps > 0
+            };
+            bitrateAutoRb.Checked += (s, e) => bitrateBox.IsEnabled = false;
+            bitrateCustomRb.Checked += (s, e) => bitrateBox.IsEnabled = true;
+            stack.Children.Add(bitrateAutoRb);
+            stack.Children.Add(bitrateCustomRb);
+            stack.Children.Add(bitrateBox);
+            stack.Children.Add(new TextBlock { Text = Strings.T("adv_bitrate_hint"), Foreground = TextMuted, FontSize = 10, Margin = new Thickness(20, 0, 0, 12), TextWrapping = TextWrapping.Wrap });
+
+            // Encoder
+            stack.Children.Add(new TextBlock { Text = Strings.T("adv_encoder_lbl"), Foreground = TextPrimary, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 5) });
+            var encCombo = new ComboBox { Margin = new Thickness(0, 0, 0, 12), Padding = new Thickness(6, 4, 6, 4) };
+            foreach (var enc in ApolloConfigPlanner.AllowedEncoders) encCombo.Items.Add(enc);
+            encCombo.SelectedItem = ApolloConfigPlanner.AllowedEncoders.Contains(current.Encoder) ? current.Encoder : "auto";
+            stack.Children.Add(encCombo);
+
+            // LAN encryption mode
+            stack.Children.Add(new TextBlock { Text = Strings.T("adv_enc_lbl"), Foreground = TextPrimary, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 5) });
+            var encUsbRb = new RadioButton { Content = Strings.T("adv_enc_usb"), Foreground = TextPrimary, FontSize = 11, Margin = new Thickness(0, 0, 0, 4), IsChecked = !current.LanEncryptionEnabled };
+            var encWifiRb = new RadioButton { Content = Strings.T("adv_enc_wifi"), Foreground = TextPrimary, FontSize = 11, Margin = new Thickness(0, 0, 0, 4), IsChecked = current.LanEncryptionEnabled };
+            var encWarn = new TextBlock
+            {
+                Text = Strings.T("adv_enc_wifi_warn"),
+                Foreground = AccentAmber,
+                FontSize = 10,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(20, 0, 0, 12),
+                Visibility = current.LanEncryptionEnabled ? Visibility.Visible : Visibility.Collapsed
+            };
+            encUsbRb.Checked += (s, e) => encWarn.Visibility = Visibility.Collapsed;
+            encWifiRb.Checked += (s, e) => encWarn.Visibility = Visibility.Visible;
+            stack.Children.Add(encUsbRb);
+            stack.Children.Add(encWifiRb);
+            stack.Children.Add(encWarn);
+
+            // Preferred Extend Placement
+            stack.Children.Add(new TextBlock { Text = Strings.T("adv_side_lbl"), Foreground = TextPrimary, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 5) });
+            var sideCombo = new ComboBox { Margin = new Thickness(0, 0, 0, 14), Padding = new Thickness(6, 4, 6, 4) };
+            sideCombo.Items.Add(new ComboBoxItem { Tag = "Right", Content = Strings.T("adv_side_right") });
+            sideCombo.Items.Add(new ComboBoxItem { Tag = "Left", Content = Strings.T("adv_side_left") });
+            sideCombo.Items.Add(new ComboBoxItem { Tag = "Top", Content = Strings.T("adv_side_top") });
+            sideCombo.Items.Add(new ComboBoxItem { Tag = "Bottom", Content = Strings.T("adv_side_bottom") });
+            int sideIdx = currentSide == DisplayPlacementSide.Left ? 1 :
+                          currentSide == DisplayPlacementSide.Top ? 2 :
+                          currentSide == DisplayPlacementSide.Bottom ? 3 : 0;
+            sideCombo.SelectedIndex = sideIdx;
+            stack.Children.Add(sideCombo);
+
+            // Action error label
+            var errText = new TextBlock { Foreground = AccentRed, FontSize = 10.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed };
+            stack.Children.Add(errText);
+
+            var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            var saveLayoutBtn = new Button
+            {
+                Content = Strings.T("adv_save_layout_btn"),
+                Padding = new Thickness(11, 7, 11, 7),
+                Margin = new Thickness(0, 0, 8, 0),
+                Background = BgCard,
+                Foreground = TextPrimary,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand
+            };
+            ApplyRoundedButtonTemplate(saveLayoutBtn, 6);
+            var previewApplyBtn = new Button
+            {
+                Content = Strings.T("adv_preview_apply_btn"),
+                Padding = new Thickness(12, 7, 12, 7),
+                Margin = new Thickness(0, 0, 8, 0),
+                Background = AccentBlue,
+                Foreground = TextPrimary,
+                BorderThickness = new Thickness(0),
+                FontWeight = FontWeights.SemiBold,
+                Cursor = Cursors.Hand
+            };
+            ApplyRoundedButtonTemplate(previewApplyBtn, 6);
+            var closeBtn = new Button
+            {
+                Content = Strings.T("adv_close_btn"),
+                Padding = new Thickness(11, 7, 11, 7),
+                Background = BgCard,
+                Foreground = TextMuted,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand
+            };
+            ApplyRoundedButtonTemplate(closeBtn, 6);
+
+            Func<string> getSelectedSide = () =>
+            {
+                var item = sideCombo.SelectedItem as ComboBoxItem;
+                return (item != null && item.Tag != null) ? item.Tag.ToString() : "Right";
+            };
+
+            saveLayoutBtn.Click += (s, e) =>
+            {
+                string side = getSelectedSide();
+                _settings.ExtendSide = side;
+                string saveErr;
+                if (!_settings.Save(out saveErr))
+                {
+                    errText.Text = saveErr;
+                    errText.Visibility = Visibility.Visible;
+                    return;
+                }
+                AppendLog(Strings.F("adv_layout_saved", side));
+                dlg.Close();
+            };
+
+            previewApplyBtn.Click += async (s, e) =>
+            {
+                int bitrate = 0;
+                if (bitrateCustomRb.IsChecked == true)
+                {
+                    if (!int.TryParse(bitrateBox.Text.Trim(), out bitrate) ||
+                        bitrate < ApolloConfigPlanner.MinBitrateKbps ||
+                        bitrate > ApolloConfigPlanner.MaxBitrateKbps)
+                    {
+                        errText.Text = Strings.T("adv_invalid_bitrate");
+                        errText.Visibility = Visibility.Visible;
+                        return;
+                    }
+                }
+                var desired = new ApolloManagedOptions
+                {
+                    Encoder = encCombo.SelectedItem != null ? encCombo.SelectedItem.ToString() : "auto",
+                    MaxBitrateKbps = bitrate,
+                    LanEncryptionEnabled = (encWifiRb.IsChecked == true)
+                };
+                string valErr;
+                if (!ApolloConfigPlanner.ValidateOptions(desired, out valErr))
+                {
+                    errText.Text = valErr;
+                    errText.Visibility = Visibility.Visible;
+                    return;
+                }
+                _settings.ExtendSide = getSelectedSide();
+                _settings.Save();
+                if (!ShowRepairPreviewDialog(desired)) return;
+                dlg.Close();
+                await RunInstallOrRevertAsync(false, desired, true);
+            };
+
+            closeBtn.Click += (s, e) => dlg.Close();
+            btnRow.Children.Add(saveLayoutBtn);
+            btnRow.Children.Add(previewApplyBtn);
+            btnRow.Children.Add(closeBtn);
+            stack.Children.Add(btnRow);
+
+            scroller.Content = stack;
+            dlg.Content = scroller;
+            dlg.ShowDialog();
+        }
+
         private void CopyCurrentUsbIp()
         {
             if (_lastSnapshot == null || _lastSnapshot.UsbNetwork == null || string.IsNullOrEmpty(_lastSnapshot.UsbNetwork.IpAddress))
@@ -1807,7 +2144,8 @@ namespace TetherDisplay.UI
             try
             {
                 DisplayLayoutSnapshot prevSnap = null;
-                var res = await Task.Run(() => DisplayMonitor.TryExtendApolloDisplay(out prevSnap));
+                DisplayPlacementSide preferredSide = DisplayMonitor.ParsePlacementSide(_settings.ExtendSide);
+                var res = await Task.Run(() => DisplayMonitor.TryExtendApolloDisplay(preferredSide, out prevSnap));
                 if (_exitAfterExtend)
                 {
                     if (prevSnap != null)

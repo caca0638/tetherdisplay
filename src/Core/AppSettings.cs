@@ -18,6 +18,7 @@ namespace TetherDisplay.Core
         public string LastSyncedIp { get; set; }
         public string LastSyncedTarget { get; set; }
         public string SelectedDeviceSerial { get; set; }
+        public string ExtendSide { get; set; }
         public string LastError { get; private set; }
 
         public AppSettings()
@@ -28,6 +29,7 @@ namespace TetherDisplay.Core
             Language = "";              // Auto-detect OS language
             LastSyncedIp = "";
             SelectedDeviceSerial = "";
+            ExtendSide = "Right";
         }
 
         public static string GetSettingsFilePath()
@@ -91,6 +93,9 @@ namespace TetherDisplay.Core
                             case "SelectedDeviceSerial":
                                 cfg.SelectedDeviceSerial = val;
                                 break;
+                            case "ExtendSide":
+                                cfg.ExtendSide = string.IsNullOrWhiteSpace(val) ? "Right" : val;
+                                break;
                         }
                     }
                 }
@@ -131,7 +136,8 @@ namespace TetherDisplay.Core
                     { "Language", Language ?? "" },
                     { "LastSyncedIp", LastSyncedIp ?? "" },
                     { "LastSyncedTarget", LastSyncedTarget ?? "" },
-                    { "SelectedDeviceSerial", SelectedDeviceSerial ?? "" }
+                    { "SelectedDeviceSerial", SelectedDeviceSerial ?? "" },
+                    { "ExtendSide", string.IsNullOrWhiteSpace(ExtendSide) ? "Right" : ExtendSide }
                 };
 
                 string tempPath = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");

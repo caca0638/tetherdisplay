@@ -65,6 +65,28 @@ Assert-Behavior (-not (Resolve-TargetAdbDevice -Devices @($phone) -PinnedSerial 
     }
 }
 
+& {
+    $first = ([char]0xFEFF).ToString() + "`t max_bitrate = 40000  # custom"
+    $merged = Merge-ApolloBitrateLimit @($first, "max_bitrate = 70000") 60000
+    Assert-Behavior ($merged.EffectiveMaxBitrate -eq 60000 -and
+        ($merged.Lines -join '|') -ceq 'max_bitrate = 60000 # custom|max_bitrate = 70000') "Override replaces only the first active cap and keeps its comment"
+    $merged = Merge-ApolloBitrateLimit @("# max_bitrate = 0") 80000
+    Assert-Behavior ($merged.EffectiveMaxBitrate -eq 80000 -and
+        ($merged.Lines -join '|') -ceq '# max_bitrate = 0|max_bitrate = 80000') "Override appends a missing cap"
+    $merged = Merge-ApolloBitrateLimit @("max_bitrate = 60000") 0
+    Assert-Behavior ($merged.EffectiveMaxBitrate -eq 60000 -and $merged.Lines[0] -ceq 'max_bitrate = 60000') "Zero override preserves an existing cap"
+    foreach ($invalid in -1,1000,4999,200001) {
+        $rejected = $false
+        try { $null = Merge-ApolloBitrateLimit @() $invalid }
+        catch { $rejected = $_.Exception.Message -match '5000 and 200000' }
+        Assert-Behavior $rejected "Reject invalid bitrate override $invalid"
+    }
+    foreach ($limit in 5000,200000) {
+        $merged = Merge-ApolloBitrateLimit @() $limit
+        Assert-Behavior ($merged.EffectiveMaxBitrate -eq $limit -and $merged.Lines[0] -ceq "max_bitrate = $limit") "Accept bitrate boundary $limit"
+    }
+}
+
 $bitrate = Merge-ApolloBitrateLimit @("fec_percentage = 20", "# max_bitrate = 60000")
 Assert-Behavior ($bitrate.EffectiveMaxBitrate -eq 40000 -and
     ($bitrate.Lines -join "|") -ceq "fec_percentage = 20|# max_bitrate = 60000|max_bitrate = 40000") "Repair adds a 40 Mbps cap when no active cap is configured"
@@ -818,6 +840,79 @@ try {
 }
 
 if ($PowerShellOnly) { return }
+
+& {
+    foreach ($raw in 'left','TOP','Bottom','invalid','') {
+        $expected = switch ($raw) {
+            'left' { 'Left' }
+            'TOP' { 'Top' }
+            'Bottom' { 'Bottom' }
+            default { 'Right' }
+        }
+        Assert-Behavior ([TetherDisplay.Core.DisplayMonitor]::ParsePlacementSide($raw).ToString() -ceq $expected) "Placement '$raw' maps to $expected"
+    }
+    $primary = New-Object TetherDisplay.Core.DisplayInfo -Property @{ PosX = 0; PosY = 0; Width = 1920; Height = 1080 }
+    $target = New-Object TetherDisplay.Core.DisplayInfo -Property @{ Width = 2340; Height = 1080 }
+    $origins = @{ Right = @(1920,0); Left = @(-2340,0); Top = @(0,-1080); Bottom = @(0,1080) }
+    foreach ($key in $origins.Keys) {
+        $side = [TetherDisplay.Core.DisplayPlacementSide]$key
+        [int]$x = [int]$y = -1
+        [TetherDisplay.Core.DisplayMonitor]::ComputePlacementOrigin($primary, $target, $side, [ref]$x, [ref]$y)
+        Assert-Behavior ($x -eq $origins[$key][0] -and $y -eq $origins[$key][1]) "Placement $key produced ($x,$y)"
+    }
+}
+
+& {
+    $planner = [TetherDisplay.Core.ApolloConfigPlanner]
+    $defaults = $planner::ReadCurrentSettings('')
+    Assert-Behavior ($defaults.Encoder -ceq 'auto' -and $defaults.MaxBitrateKbps -eq 0 -and
+        -not $defaults.LanEncryptionEnabled) "Empty configuration reads default options"
+    $defaultArgs = $planner::BuildInstallScriptArgs($defaults)
+    Assert-Behavior ($defaultArgs.Trim() -ceq '-Encoder auto') "Default options pass only the automatic encoder"
+    $conf = ([char]0xFEFF).ToString() + "encoder=nvenc`r`nmax_bitrate=80000`r`nlan_encryption_mode=1"
+    foreach ($text in $conf, ($conf + "`nencoder=auto`nmax_bitrate=90000`nlan_encryption_mode=0")) {
+        $current = $planner::ReadCurrentSettings($text)
+        Assert-Behavior ($current.Encoder -ceq 'nvenc' -and $current.MaxBitrateKbps -eq 80000 -and
+            $current.LanEncryptionEnabled) "Planner reads first assignments in BOM-prefixed configuration"
+    }
+    $scriptArgs = $planner::BuildInstallScriptArgs($current)
+    Assert-Behavior ($scriptArgs -match '(?:^| )-Encoder nvenc(?: |$)' -and
+        $scriptArgs -match '(?:^| )-MaxBitrate 80000(?: |$)' -and
+        $scriptArgs -match '(?:^| )-EnableLanEncryption(?: |$)') "Installer arguments carry all explicit options"
+    $options = New-Object TetherDisplay.Core.ApolloManagedOptions
+    $message = ''
+    $options.Encoder = 'unknown'
+    Assert-Behavior (-not $planner::ValidateOptions($options, [ref]$message)) "Reject unsupported encoder"
+    $options.Encoder = 'auto'
+    foreach ($rate in 1000,999999,0,5000,40000,80000,200000) {
+        $options.MaxBitrateKbps = $rate
+        $valid = $planner::ValidateOptions($options, [ref]$message)
+        Assert-Behavior ($valid -eq ($rate -notin 1000,999999)) "Planner validates $rate Kbps"
+    }
+    $apps = '{"apps":[]}'
+    $preview = $planner::BuildPreview('', $apps, $defaults)
+    $adds = @($preview.Changes | Where-Object { $_.Action -eq 'Add' })
+    Assert-Behavior ($preview.HasPendingChanges -and $adds.Count -gt 1 -and
+        @($adds | Where-Object { $_.Key -eq 'max_bitrate' -and $_.ProposedValue -eq '40000' }).Count -eq 1) "Empty configuration adds managed keys including the default cap"
+    $previous = [TetherDisplay.Core.Strings]::CurrentLang
+    try {
+        foreach ($lang in 'tr','en') {
+            [TetherDisplay.Core.Strings]::SetLanguage($lang)
+            foreach ($rate in 0,80000) {
+                $options.MaxBitrateKbps = $rate
+                $preview = $planner::BuildPreview("sunshine_name = MyPC`nmax_bitrate = 60000", $apps, $options)
+                $cap = @($preview.Changes | Where-Object { $_.Key -eq 'max_bitrate' })
+                $value = if ($rate) { '80000' } else { '60000' }
+                $action = if ($rate) { 'Update' } else { 'Preserve' }
+                Assert-Behavior ($preview.PreservedCustomKeys -contains 'sunshine_name' -and $cap.Count -eq 1 -and
+                    $cap[0].Action.ToString() -ceq $action -and $cap[0].ProposedValue -eq $value -and
+                    -not [string]::IsNullOrWhiteSpace($preview.FormatReport())) "$lang preview preserves custom keys and reports $action for $value Kbps"
+            }
+        }
+    } finally {
+        [TetherDisplay.Core.Strings]::SetLanguage($previous)
+    }
+}
 
 & {
     Add-Type -AssemblyName WindowsBase

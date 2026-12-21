@@ -47,6 +47,14 @@ Hata bildirimi için **Teşhis Kopyala** ile sürücü durumunu, ekran topolojis
 
 ---
 
+## Gelişmiş ayarlar (v3.4.0)
+
+Değişiklikleri uygulamadan önce Apollo yapılandırmasının önizlemesini inceleyin. Hangi ayarların değişeceğini ve hangi özel anahtarların korunacağını görebilirsiniz. Genişletilen ekranı ana ekranın sağına, soluna, üstüne veya altına yerleştirebilirsiniz. Varsayılan konum sağ taraftır.
+
+Komut satırında NVENC’i seçmek ve bit hızını 80 Mbps ile sınırlamak için uygulama klasöründe `.\scripts\install.ps1 -Encoder nvenc -MaxBitrate 80000` komutunu çalıştırın. Bu komut tüm kurulum adımlarını uygular. Kodlayıcı seçenekleri `auto`, `quicksync`, `nvenc` ve `amdvce` şeklindedir. `auto` mevcut kodlayıcı ayarını korur.
+
+`-MaxBitrate` için 5000–200000 Kbps arasında bir değer girebilirsiniz. Parametreyi belirtmezseniz veya `0` girerseniz ilk etkin değer pozitifse korunur. Sınır yoksa veya sınırsızsa 40000 Kbps uygulanır. Sınır tüm Apollo istemcileri için geçerlidir. Gerçek hız istemciye ve donanıma bağlıdır.
+
 ## Telefonsuz önizleme (v3.3.7)
 
 Kurulumda Türkçe veya İngilizceyi seçebilir, işlem tamamlanınca TetherDisplay’i başlatabilirsiniz. Sihirbazı telefonsuz denemek için kurulum klasöründe veya ZIP’i çıkardığınız klasörde PowerShell’i açın. Aşağıdaki komutları tek tek çalıştırın.

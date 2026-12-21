@@ -49,6 +49,14 @@ Use **Copy Diagnostics** to include driver health, display topology, USB stall s
 
 ---
 
+## Advanced settings (v3.4.0)
+
+Review the Apollo configuration preview before applying changes. It shows which settings will change and which custom keys will stay in place. Choose the side of the primary monitor where the extended display should appear. Right is the default.
+
+For command-line setup, run `.\scripts\install.ps1 -Encoder nvenc -MaxBitrate 80000` from the app folder to select NVENC and cap the host at 80 Mbps. This runs the full installer script. Encoder choices are `auto`, `quicksync`, `nvenc` and `amdvce`. Use `auto` to leave an existing encoder setting alone.
+
+`-MaxBitrate` accepts 5000–200000 Kbps. Omit it or use `0` to keep the first positive cap if set, or apply 40000 Kbps when missing or unlimited. Only the first active assignment counts. The cap applies to all Apollo clients. Actual throughput depends on the client and hardware.
+
 ## Preview without a phone (v3.3.7)
 
 Setup offers English and Turkish and lets you launch TetherDisplay when installation finishes. To preview the wizard without a phone, open PowerShell in the installation folder or extracted ZIP and run one command at a time.
@@ -100,6 +108,7 @@ tetherdisplay/
 │   │   ├── AppSettings.cs        # Local INI persistence, pinned serial & HKCU startup
 │   │   ├── Strings.cs            # Bilingual EN / TR localization
 │   │   ├── UiStateEvaluator.cs   # Wizard, alerts and window sizing
+│   │   ├── ApolloConfigPlanner.cs # Configuration preview and installer options
 │   │   ├── SimulationScenarios.cs # Offline sample snapshots
 │   │   ├── Models.cs             # Display, network, ADB & session state models
 │   │   ├── DisplayMonitor.cs     # Separates SudoMaker VDA from physical monitors

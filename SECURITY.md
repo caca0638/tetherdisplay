@@ -50,6 +50,9 @@ Only when you explicitly enable **"Full Auto (ADB)"** does the app run local `ad
 * **Artemis APK install (only if missing):** installs the APK named in the trusted dependency pin.
 
 ## 3. UAC Scope & LAN Stream Encryption
+
+In v3.4.0, the configuration preview is read-only. Treat it as private because custom Apollo keys may identify your setup. Applying changes runs the full elevated setup flow. Encoder and bitrate changes affect the shared Apollo host. The installer validates an explicit `-MaxBitrate` before elevation and again in the elevated process. Allowed values are `0` for the default policy or 5000–200000 Kbps. The preview reflects the files at the time of inspection, so refresh it after editing Apollo settings elsewhere.
+
 * Starting with v3.3.6, **Install & Repair** applies an Apollo host bitrate cap of `40000` Kbps when the cap is missing or unlimited. Existing positive caps are preserved.
 * **Daily usage requires zero Administrator privileges.**
 * UAC is requested for `TetherDisplay-Setup.exe`, **Install & Repair**, **Revert / Reset All Settings**, and **Switch to DHCP**. The DHCP action requires an explicitly named USB tethering adapter. It saves that adapter's previous settings, enables IPv4 DHCP and sets its IPv4 interface metric to `9999`. Apollo, USB power and HKCU settings are outside its scope. If Windows has no usable lease after the check, DHCP stays enabled and the wizard asks you to toggle USB tethering on the phone. [Install script](scripts/install.ps1)

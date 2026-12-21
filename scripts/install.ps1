@@ -31,8 +31,14 @@ param(
     [guid]$LegacyPowerScheme,
     [ValidatePattern('^[a-fA-F0-9]{32}$')]
     [string]$RunId,
-    [switch]$NoPause
+    [switch]$NoPause,
+    [ValidateRange(0, 200000)]
+    [int]$MaxBitrate = 0
 )
+
+if ($MaxBitrate -gt 0 -and $MaxBitrate -lt 5000) {
+    throw "MaxBitrate must be 0 for default or between 5000 and 200000 Kbps."
+}
 
 $ErrorActionPreference = "Continue"
 $scriptDir = Split-Path -Parent $PSCommandPath
@@ -280,24 +286,28 @@ function Get-ManagedLanEncryptionMode([bool]$enableLanEncryption) {
     return "0"
 }
 
-function Merge-ApolloBitrateLimit([string[]]$lines) {
+function Merge-ApolloBitrateLimit([string[]]$lines, [int]$overrideBitrate = 0) {
+    if ($overrideBitrate -ne 0 -and ($overrideBitrate -lt 5000 -or $overrideBitrate -gt 200000)) {
+        throw "MaxBitrate must be 0 for default or between 5000 and 200000 Kbps."
+    }
+    $cap = if ($overrideBitrate -gt 0) { $overrideBitrate } else { 40000 }
     $lines = @($lines | ForEach-Object { $_ })
     for ($i = 0; $i -lt $lines.Count; $i++) {
         # Apollo 0.4.6 uses the first assignment when a key appears more than once.
-        if ($lines[$i] -cmatch '^[ \t]*max_bitrate[ \t]*=[ \t]*([^#]*?)[ \t]*(#.*)?$') {
+        if ($lines[$i] -cmatch '^[\uFEFF \t]*max_bitrate[ \t]*=[ \t]*([^#]*?)[ \t]*(#.*)?$') {
             $comment = $Matches[2]
             [int]$configured = 0
-            if (-not [int]::TryParse($Matches[1], [ref]$configured) -or $configured -lt 0) {
+            if ($overrideBitrate -eq 0 -and (-not [int]::TryParse($Matches[1], [ref]$configured) -or $configured -lt 0)) {
                 return [PSCustomObject]@{ Lines = $lines; EffectiveMaxBitrate = "unknown" }
             }
-            if ($configured -eq 0) {
-                $lines[$i] = if ($comment) { "max_bitrate = 40000 $comment" } else { "max_bitrate = 40000" }
-                $configured = 40000
+            if ($overrideBitrate -gt 0 -or $configured -eq 0) {
+                $lines[$i] = if ($comment) { "max_bitrate = $cap $comment" } else { "max_bitrate = $cap" }
+                $configured = $cap
             }
             return [PSCustomObject]@{ Lines = $lines; EffectiveMaxBitrate = $configured }
         }
     }
-    return [PSCustomObject]@{ Lines = $lines + "max_bitrate = 40000"; EffectiveMaxBitrate = 40000 }
+    return [PSCustomObject]@{ Lines = $lines + "max_bitrate = $cap"; EffectiveMaxBitrate = $cap }
 }
 
 function Set-TetherDisplayProfileCover($profile, [string]$coverPath) {
@@ -785,6 +795,7 @@ if (-not (Test-IsAdmin)) {
         "-SkipUserPrefs"
     )
     if (-not [string]::IsNullOrWhiteSpace($AdapterName)) { $argParts += @("-AdapterName", "`"$AdapterName`"") }
+    if ($MaxBitrate -gt 0)     { $argParts += @("-MaxBitrate", [string]$MaxBitrate) }
     if ($SkipAmoledProtection) { $argParts += "-SkipAmoledProtection" }
     if ($UseDhcp)              { $argParts += "-UseDhcp" }
     if ($SwitchUsbToDhcp)      { $argParts += "-SwitchUsbToDhcp" }
@@ -1149,7 +1160,7 @@ if ($apolloReady) {
                 $lines = @($lines) + @("$k = $v")
             }
         }
-        $bitrateMerge = Merge-ApolloBitrateLimit $lines
+        $bitrateMerge = Merge-ApolloBitrateLimit $lines $MaxBitrate
         $lines = $bitrateMerge.Lines
 
         # Non-destructive merge for apps.json

@@ -15,6 +15,7 @@ namespace TetherDisplay.UI
         private readonly ToolStripMenuItem _copyIpItem;
         private readonly ToolStripMenuItem _diagItem;
         private readonly ToolStripMenuItem _apolloUiItem;
+        private readonly ToolStripMenuItem _advSettingsItem;
         private readonly ToolStripMenuItem _amoledItem;
         private readonly ToolStripMenuItem _watchdogItem;
         private readonly ToolStripMenuItem _exitItem;
@@ -31,6 +32,7 @@ namespace TetherDisplay.UI
         public event Action OnCopyIpRequested;
         public event Action OnDiagnosticsRequested;
         public event Action OnOpenApolloUiRequested;
+        public event Action OnAdvancedSettingsRequested;
         public event Action OnAmoledBrightnessRequested;
         public event Action<bool> OnWatchdogToggled;
         public event Action OnExitRequested;
@@ -59,6 +61,10 @@ namespace TetherDisplay.UI
             _apolloUiItem = new ToolStripMenuItem(Strings.T("tray_apollo_ui"));
             _apolloUiItem.Click += (s, e) => { if (OnOpenApolloUiRequested != null) OnOpenApolloUiRequested(); };
             menu.Items.Add(_apolloUiItem);
+
+            _advSettingsItem = new ToolStripMenuItem(Strings.T("tray_adv_settings"));
+            _advSettingsItem.Click += (s, e) => { if (OnAdvancedSettingsRequested != null) OnAdvancedSettingsRequested(); };
+            menu.Items.Add(_advSettingsItem);
 
             _amoledItem = new ToolStripMenuItem(Strings.T("tray_amoled"));
             _amoledItem.Click += (s, e) => { if (OnAmoledBrightnessRequested != null) OnAmoledBrightnessRequested(); };
@@ -107,6 +113,7 @@ namespace TetherDisplay.UI
             _copyIpItem.Text = Strings.T("tray_copy_ip");
             _diagItem.Text = Strings.T("tray_diag");
             _apolloUiItem.Text = Strings.T("tray_apollo_ui");
+            _advSettingsItem.Text = Strings.T("tray_adv_settings");
             _amoledItem.Text = Strings.T("tray_amoled");
             _watchdogItem.Text = Strings.T("tray_watchdog");
             _exitItem.Text = Strings.T("tray_exit");

@@ -32,6 +32,15 @@ namespace TetherDisplay.Core
         private const uint SDC_ALLOW_CHANGES = 0x00000400;
         private const int DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
         private const int DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME = 4;
+        private const int DM_POSITION = 0x00000020;
+        private const uint CDS_UPDATEREGISTRY = 0x00000001;
+        private const uint CDS_NORESET = 0x10000000;
+
+        [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+        private static extern int ChangeDisplaySettingsEx(string lpszDeviceName, ref DEVMODE lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+        private static extern int ChangeDisplaySettingsEx(string lpszDeviceName, IntPtr lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
         private struct DISPLAY_DEVICE
@@ -518,7 +527,81 @@ namespace TetherDisplay.Core
             return hasPhysical && hasApollo;
         }
 
+        public static DisplayPlacementSide ParsePlacementSide(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return DisplayPlacementSide.Right;
+            switch (raw.Trim().ToLowerInvariant())
+            {
+                case "left": return DisplayPlacementSide.Left;
+                case "top": return DisplayPlacementSide.Top;
+                case "bottom": return DisplayPlacementSide.Bottom;
+                default: return DisplayPlacementSide.Right;
+            }
+        }
+
+        public static void ComputePlacementOrigin(DisplayInfo primary, DisplayInfo target, DisplayPlacementSide side, out int posX, out int posY)
+        {
+            int px = primary != null ? primary.PosX : 0;
+            int py = primary != null ? primary.PosY : 0;
+            int pw = primary != null && primary.Width > 0 ? primary.Width : 1920;
+            int ph = primary != null && primary.Height > 0 ? primary.Height : 1080;
+            int tw = target != null && target.Width > 0 ? target.Width : 1920;
+            int th = target != null && target.Height > 0 ? target.Height : 1080;
+
+            switch (side)
+            {
+                case DisplayPlacementSide.Left:
+                    posX = px - tw;
+                    posY = py;
+                    break;
+                case DisplayPlacementSide.Top:
+                    posX = px;
+                    posY = py - th;
+                    break;
+                case DisplayPlacementSide.Bottom:
+                    posX = px;
+                    posY = py + ph;
+                    break;
+                default:
+                    posX = px + pw;
+                    posY = py;
+                    break;
+            }
+        }
+
+        public static bool TryPositionApolloDisplay(DisplayInfo primary, DisplayInfo apollo, DisplayPlacementSide side)
+        {
+            if (primary == null || apollo == null || string.IsNullOrWhiteSpace(apollo.DeviceName)) return false;
+            try
+            {
+                DEVMODE dm = new DEVMODE();
+                dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+                if (!EnumDisplaySettings(apollo.DeviceName, ENUM_CURRENT_SETTINGS, ref dm)) return false;
+
+                int targetX, targetY;
+                ComputePlacementOrigin(primary, apollo, side, out targetX, out targetY);
+                if (dm.dmPositionX == targetX && dm.dmPositionY == targetY) return true;
+
+                dm.dmPositionX = targetX;
+                dm.dmPositionY = targetY;
+                dm.dmFields = DM_POSITION;
+                int stageRes = ChangeDisplaySettingsEx(apollo.DeviceName, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero);
+                if (stageRes != 0) return false;
+                int applyRes = ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
+                return applyRes == 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static ActionResult TryExtendApolloDisplay(out DisplayLayoutSnapshot previousSnapshot)
+        {
+            return TryExtendApolloDisplay(DisplayPlacementSide.Right, out previousSnapshot);
+        }
+
+        public static ActionResult TryExtendApolloDisplay(DisplayPlacementSide preferredSide, out DisplayLayoutSnapshot previousSnapshot)
         {
             previousSnapshot = null;
             List<DisplayInfo> beforeDisplays = GetActiveDisplays();
@@ -590,6 +673,8 @@ namespace TetherDisplay.Core
 
             // Re-query Windows (with brief polling) to confirm Apollo is actually extended AND all physical displays were preserved.
             bool verified = false;
+            DisplayInfo verifiedPrimary = null;
+            DisplayInfo verifiedApollo = null;
             for (int attempt = 0; attempt < 5; attempt++)
             {
                 System.Threading.Thread.Sleep(350);
@@ -607,8 +692,15 @@ namespace TetherDisplay.Core
                     PreservesPhysicalDisplays(beforeDisplays, afterDisplays))
                 {
                     verified = true;
+                    verifiedPrimary = afterPrimary;
+                    verifiedApollo = afterApollo;
                     break;
                 }
+            }
+
+            if (verified && verifiedPrimary != null && verifiedApollo != null)
+            {
+                TryPositionApolloDisplay(verifiedPrimary, verifiedApollo, preferredSide);
             }
 
             if (!verified)

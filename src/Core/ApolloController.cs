@@ -404,9 +404,45 @@ namespace TetherDisplay.Core
             return newVal == 0;
         }
 
+        public void ReadCurrentApolloConfigFiles(out string confContent, out string appsJsonContent)
+        {
+            confContent = "";
+            appsJsonContent = "";
+            try
+            {
+                string confPath = Path.Combine(ApolloConfigDir, "sunshine.conf");
+                if (File.Exists(confPath)) confContent = File.ReadAllText(confPath, Encoding.UTF8);
+            }
+            catch { }
+            try
+            {
+                string appsPath = Path.Combine(ApolloConfigDir, "apps.json");
+                if (File.Exists(appsPath)) appsJsonContent = File.ReadAllText(appsPath, Encoding.UTF8);
+            }
+            catch { }
+        }
+
         public ActionResult RunInstallAndRepairElevated(string targetAdapterName)
         {
-            string args = "-Encoder auto -NoPause";
+            return RunInstallAndRepairElevated(targetAdapterName, null);
+        }
+
+        public ActionResult RunInstallAndRepairElevated(string targetAdapterName, ApolloManagedOptions options)
+        {
+            string args;
+            if (options != null)
+            {
+                string err;
+                if (!ApolloConfigPlanner.ValidateOptions(options, out err))
+                {
+                    return new ActionResult { Success = false, Message = err };
+                }
+                args = ApolloConfigPlanner.BuildInstallScriptArgs(options) + " -NoPause";
+            }
+            else
+            {
+                args = "-Encoder auto -NoPause";
+            }
             if (!string.IsNullOrWhiteSpace(targetAdapterName))
             {
                 args += " -AdapterName \"" + targetAdapterName.Replace("\"", "") + "\"";

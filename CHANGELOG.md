@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.4.0
+
+- Preview managed Apollo settings and preserved custom keys before applying changes. Choose an encoder and optionally set a host bitrate cap of 5–200 Mbps.
+- Added `-MaxBitrate` in Kbps to `scripts/install.ps1`. Zero keeps an existing positive cap or applies 40 Mbps if the cap is missing or unlimited.
+- Choose where the extended display sits relative to the primary monitor (right, left, above or below).
+
 ## v3.3.7
 
 - Preview 17 simulated Windows states with `--simulate <scenario>` without connecting a phone. The wizard and alerts share the same decision logic as the live app.

@@ -2,6 +2,14 @@ using System;
 
 namespace TetherDisplay.Core
 {
+    public enum DisplayPlacementSide
+    {
+        Right = 0,
+        Left = 1,
+        Top = 2,
+        Bottom = 3
+    }
+
     public enum DisplayTopology
     {
         Unknown = 0,
