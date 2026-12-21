@@ -50,6 +50,26 @@ namespace TetherDisplay.Core
             return true;
         }
 
+        public static bool ProbeLocalUsbReachability(string localIp, string localMask, string targetIp, int timeoutMs = 300)
+        {
+            if (string.IsNullOrWhiteSpace(localIp) || string.IsNullOrWhiteSpace(localMask) || string.IsNullOrWhiteSpace(targetIp))
+                return false;
+            if (!IsSameSubnet(localIp, localMask, targetIp, null))
+                return false;
+            try
+            {
+                using (var ping = new Ping())
+                {
+                    var reply = ping.Send(targetIp, timeoutMs);
+                    return reply != null && reply.Status == IPStatus.Success;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         // Returns >0 for explicit metric, 0 for automatic metric, or null if the registry key could not be read.
         public static int? ReadIpv4InterfaceMetric(string interfaceGuid)
         {
@@ -115,9 +135,18 @@ namespace TetherDisplay.Core
                                 try { ipv4Props = ipProps.GetIPv4Properties(); }
                                 catch (NetworkInformationException ex) { status.LastError = ex.Message; }
                                 cand.IsStaticIp = (ipv4Props != null && !ipv4Props.IsDhcpEnabled);
-                                cand.HasDefaultGateway = ipProps.GatewayAddresses != null &&
-                                                         ipProps.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork &&
-                                                                                           !g.Address.ToString().Equals("0.0.0.0"));
+                                string gatewayIp = null;
+                                if (ipProps.GatewayAddresses != null)
+                                {
+                                    var gw = ipProps.GatewayAddresses.FirstOrDefault(g =>
+                                        g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                                        !g.Address.ToString().Equals("0.0.0.0"));
+                                    if (gw != null)
+                                    {
+                                        gatewayIp = gw.Address.ToString();
+                                        cand.HasDefaultGateway = true;
+                                    }
+                                }
                                 cand.InterfaceMetric = ReadIpv4InterfaceMetric(ni.Id);
 
                                 if (ipProps.UnicastAddresses != null)
@@ -135,6 +164,18 @@ namespace TetherDisplay.Core
                                         cand.IPv4Mask = v4.IPv4Mask.ToString();
                                         cand.IsApipa = cand.IpAddress.StartsWith("169.254.");
                                     }
+                                }
+
+                                if (cand.LinkSpeedBps == 0 && !cand.IsApipa && !string.IsNullOrEmpty(cand.IpAddress))
+                                {
+                                    string probeTarget = null;
+                                    if (!string.IsNullOrWhiteSpace(phoneIp) && IsSameSubnet(cand.IpAddress, cand.IPv4Mask, phoneIp, phonePrefix))
+                                        probeTarget = phoneIp;
+                                    else if (!string.IsNullOrWhiteSpace(gatewayIp) && IsSameSubnet(cand.IpAddress, cand.IPv4Mask, gatewayIp, null))
+                                        probeTarget = gatewayIp;
+
+                                    if (!string.IsNullOrEmpty(probeTarget))
+                                        cand.IsLinkReachable = ProbeLocalUsbReachability(cand.IpAddress, cand.IPv4Mask, probeTarget, 300);
                                 }
                             }
 
@@ -183,6 +224,7 @@ namespace TetherDisplay.Core
                     status.HasDefaultGateway = selected.HasDefaultGateway;
                     status.InterfaceMetric = selected.InterfaceMetric;
                     status.LinkSpeedBps = selected.LinkSpeedBps;
+                    status.IsLinkReachable = selected.IsLinkReachable;
                 }
             }
             catch (Exception ex)

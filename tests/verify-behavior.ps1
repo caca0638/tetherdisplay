@@ -15,7 +15,7 @@ $names = @("Test-RecordedAdapter", "Get-AdapterIPv4", "Get-AdapterDefaultRoutes"
     "Select-TargetUsbAdapter", "Save-UsbAdapterBackup", "Test-UsableUsbIPv4Address", "Wait-UsbDhcpLease", "Invoke-UsbDhcpSwitch",
     "Wait-UsbLinkReady", "Invoke-UsbLinkReset",
     "Add-StepResult", "Save-RunReport", "Set-TetherDisplayProfileCover",
-    "Save-SettingKey", "Test-UsbLinkStalled", "Get-ValidUsbIp",
+    "Save-SettingKey", "Test-UsbLinkStalled", "Get-ValidUsbIp", "Test-UsbGatewayReachable", "Invoke-UsbPeerPing",
     "ConvertFrom-ApolloRecoveryOutput", "Save-ApolloRecovery", "Restore-ApolloRecovery")
 $definitions = foreach ($file in $install, $connect) {
     $parseErrors = $null
@@ -177,7 +177,21 @@ Assert-Behavior (-not (Test-RecordedAdapter $adapter ([PSCustomObject]@{ Name = 
     function Get-NetIPAddress {
         [CmdletBinding()] param($InterfaceIndex, $AddressFamily)
         if ($InterfaceIndex -ne 9 -or $AddressFamily -ne "IPv4") { throw "Unexpected address lookup" }
-        [PSCustomObject]@{ IPAddress = $case.Ip; PrefixOrigin = "Manual"; AddressState = $case.AddressState }
+        [PSCustomObject]@{ IPAddress = $case.Ip; PrefixOrigin = "Manual"; AddressState = $case.AddressState; PrefixLength = 24 }
+    }
+    function Get-NetRoute {
+        [CmdletBinding()] param($InterfaceIndex, $AddressFamily, $DestinationPrefix, $PolicyStore)
+        if ($InterfaceIndex -ne 9 -or $DestinationPrefix -ne '0.0.0.0/0' -or $PolicyStore -ne 'ActiveStore') { throw "Unexpected gateway lookup" }
+        [PSCustomObject]@{ NextHop = "192.0.2.1"; RouteMetric = 9999 }
+    }
+    function Find-NetRoute {
+        [CmdletBinding()] param($RemoteIPAddress)
+        if ($RemoteIPAddress -ne "192.0.2.1") { throw "Unexpected route lookup" }
+        [PSCustomObject]@{ InterfaceIndex = 9; NextHop = '0.0.0.0' }
+    }
+    function Invoke-UsbPeerPing([ipaddress]$peer) {
+        if ($peer.IPAddressToString -ne "192.0.2.1") { throw "Unexpected ping target" }
+        return [bool]$case.PeerReachable
     }
     function Start-Sleep { param($Seconds) }
     try {
@@ -185,7 +199,8 @@ Assert-Behavior (-not (Test-RecordedAdapter $adapter ([PSCustomObject]@{ Name = 
         [IO.File]::WriteAllText($machineBackup, $originalBackup)
         foreach ($case in @(
             @{ Label = "positive speed with a usable static address"; Name = $usbAdapterName; LinkStatus = "Up"; Speed = 425900000; Ip = "192.0.2.43"; AddressState = "Preferred"; Succeeds = $true; Restarts = $true },
-            @{ Label = "zero raw speed with a usable address"; Name = $usbAdapterName; LinkStatus = "Up"; Speed = 0; Ip = "192.0.2.43"; AddressState = "Preferred"; Succeeds = $false; Restarts = $true },
+            @{ Label = "zero raw speed with a responding USB gateway"; Name = $usbAdapterName; LinkStatus = "Up"; Speed = 0; Ip = "192.0.2.43"; AddressState = "Preferred"; PeerReachable = $true; Succeeds = $true; Restarts = $true },
+            @{ Label = "zero raw speed with an unreachable USB gateway"; Name = $usbAdapterName; LinkStatus = "Up"; Speed = 0; Ip = "192.0.2.43"; AddressState = "Preferred"; PeerReachable = $false; Succeeds = $false; Restarts = $true },
             @{ Label = "positive speed with APIPA"; Name = $usbAdapterName; LinkStatus = "Up"; Speed = 425900000; Ip = "169.254.15.30"; AddressState = "Preferred"; Succeeds = $false; Restarts = $true },
             @{ Label = "a down adapter with a usable address"; Name = $usbAdapterName; LinkStatus = "Down"; Speed = 425900000; Ip = "192.0.2.43"; AddressState = "Preferred"; Succeeds = $false; Restarts = $true },
             @{ Label = "a tentative address with positive speed"; Name = $usbAdapterName; LinkStatus = "Up"; Speed = 425900000; Ip = "192.0.2.43"; AddressState = "Tentative"; Succeeds = $false; Restarts = $true },
@@ -255,14 +270,39 @@ Assert-Behavior (-not (Test-RecordedAdapter $adapter ([PSCustomObject]@{ Name = 
 & {
     function Get-NetIPAddress {
         [CmdletBinding()] param($InterfaceIndex, $AddressFamily)
-        [PSCustomObject]@{ IPAddress = "192.0.2.11"; AddressState = "Tentative" }
-        [PSCustomObject]@{ IPAddress = "169.254.10.11"; AddressState = "Preferred" }
-        [PSCustomObject]@{ IPAddress = "192.0.2.42"; AddressState = "Preferred" }
+        [PSCustomObject]@{ IPAddress = "192.0.2.11"; AddressState = "Tentative"; PrefixLength = 23 }
+        [PSCustomObject]@{ IPAddress = "169.254.10.11"; AddressState = "Preferred"; PrefixLength = 23 }
+        [PSCustomObject]@{ IPAddress = "192.0.2.42"; AddressState = "Preferred"; PrefixLength = 23 }
     }
+    function Get-NetRoute {
+        [CmdletBinding()] param($InterfaceIndex, $AddressFamily, $DestinationPrefix, $PolicyStore)
+        if ($gateway) { [PSCustomObject]@{ NextHop = $gateway; RouteMetric = 9999 } }
+    }
+    function Find-NetRoute {
+        [CmdletBinding()] param($RemoteIPAddress)
+        [PSCustomObject]@{ InterfaceIndex = $routeInterfaceIndex; NextHop = '0.0.0.0' }
+    }
+    $probes = New-Object 'System.Collections.Generic.List[string]'
+    function Invoke-UsbPeerPing([ipaddress]$peer) {
+        $probes.Add($peer.IPAddressToString)
+        return $peerReachable
+    }
+    $gateway = "192.0.3.1"
+    $routeInterfaceIndex = 9
+    $peerReachable = $true
     $adapter = [PSCustomObject]@{ InterfaceIndex = 9; Speed = [uint64]0; LinkSpeed = "425.9 Mbps" }
-    Assert-Behavior ($null -eq (Get-ValidUsbIp $adapter)) "CLI rejects raw zero speed even with a retained IPv4 address"
+    Assert-Behavior ((Get-ValidUsbIp $adapter) -eq "192.0.2.42" -and $probes.Count -eq 1 -and $probes[0] -eq $gateway) "CLI accepts zero bps when the gateway on the local /23 replies"
+    $peerReachable = $false
+    Assert-Behavior ($null -eq (Get-ValidUsbIp $adapter) -and $probes.Count -eq 2) "CLI rejects zero bps when the USB gateway does not reply"
+    $peerReachable = $true
+    $routeInterfaceIndex = 10
+    Assert-Behavior ($null -eq (Get-ValidUsbIp $adapter) -and $probes.Count -eq 2) "CLI never probes through another adapter"
+    $routeInterfaceIndex = 9
+    foreach ($gateway in "192.0.4.1", "invalid", "") {
+        Assert-Behavior ($null -eq (Get-ValidUsbIp $adapter) -and $probes.Count -eq 2) "CLI rejects an off-subnet, invalid, or missing gateway without pinging"
+    }
     $adapter.Speed = [uint64]425900000
-    Assert-Behavior ((Get-ValidUsbIp $adapter) -eq "192.0.2.42") "CLI chooses a Preferred non-APIPA IPv4 address"
+    Assert-Behavior ((Get-ValidUsbIp $adapter) -eq "192.0.2.42" -and $probes.Count -eq 2) "CLI chooses a Preferred non-APIPA IPv4 address without probing a positive-speed link"
 }
 
 $recoveryOutput = @'
@@ -303,6 +343,8 @@ Assert-Behavior ($null -eq (ConvertFrom-ApolloRecoveryOutput ($recoveryOutput -r
 
 if (-not $PowerShellOnly) {
     Assert-Behavior ([TetherDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.254.0", "192.0.3.6", 23)) "Subnet selection supports a /23 across different third octets"
+    Assert-Behavior (-not [TetherDisplay.Core.NetworkManager]::ProbeLocalUsbReachability("192.0.2.5", "255.255.255.0", "127.0.0.1", 300)) "USB reachability rejects an off-subnet target"
+    Assert-Behavior (-not [TetherDisplay.Core.NetworkManager]::ProbeLocalUsbReachability("192.0.2.5", "255.255.255.0", "invalid-ip", 300)) "USB reachability rejects invalid IP input"
     Assert-Behavior (-not [TetherDisplay.Core.NetworkManager]::IsSameSubnet("192.0.2.5", "255.255.255.0", "192.0.2.130", 25)) "Subnet selection rejects addresses outside the phone's /25"
 
     $primary = New-Object TetherDisplay.Core.DisplayInfo -Property @{ DeviceId = "physical-1"; PosX = 0; PosY = 0 }
@@ -395,7 +437,13 @@ if (-not $PowerShellOnly) {
     $usb.IsApipa = $false
     Assert-Behavior ($usb.LinkSpeedBps -eq -1 -and -not $usb.IsLinkStalled) "Unknown USB link speed is distinct from a stalled link"
     $usb.LinkSpeedBps = 0
-    Assert-Behavior ($usb.IsLinkStalled -and -not [TetherDisplay.Core.ApolloController]::IsStep2Ready($usb, $false)) "Wizard step 2 rejects a found USB link at 0 bps despite a usable IP"
+    $usb.IsLinkReachable = $false
+    Assert-Behavior ($usb.IsLinkStalled -and -not [TetherDisplay.Core.ApolloController]::IsStep2Ready($usb, $false)) "Wizard step 2 rejects an unreachable USB link at 0 bps"
+    $candidate = New-Object TetherDisplay.Core.UsbAdapterCandidate -Property @{ LinkSpeedBps = [long]0; IsLinkReachable = $true }
+    $usb.IsLinkReachable = $true
+    Assert-Behavior (-not $candidate.IsLinkStalled -and -not $usb.IsLinkStalled -and
+        [TetherDisplay.Core.ApolloController]::IsStep2Ready($usb, $false)) "Wizard step 2 accepts a reachable USB link even when the driver reports 0 bps"
+    $usb.IsLinkReachable = $false
     $usb.Found = $false
     Assert-Behavior (-not $usb.IsLinkStalled) "An absent USB link does not count as stalled"
     $usb.Found = $true
@@ -437,7 +485,13 @@ if (-not $PowerShellOnly) {
     Assert-Behavior ($report -match '(?m)^Display: .*Topology=Extend.*1920x1080.*PhysicalDisplays=2' -and
         $report -match '(?m)^USB: Found=True, MultipleAdapters=False' -and
         $report -match '(?m)^ADB: Found=True, Connected=True, SelectionRequired=False, DeviceCount=1') "Diagnostics include display, USB and ADB summaries"
-    Assert-Behavior ($report -match '(?m)^USB: [^\r\n]*, LinkSpeedMbps=426, Metric=9999\r?$') "USB diagnostics put link speed in Mbps before the final interface metric"
+    Assert-Behavior ($report -match '(?m)^USB: [^\r\n]*, LinkStalled=False, LinkSpeedMbps=426, Metric=9999\r?$') "USB diagnostics put stall status and link speed before the final interface metric"
+    $usb.LinkSpeedBps = 0
+    $usb.IsLinkReachable = $true
+    $zeroSpeedReport = [TetherDisplay.Core.ApolloController]::BuildSafeDiagnosticsReport($snapshot, "9.8.7", "Windows 11 26100", "", $null, $true)
+    Assert-Behavior ($zeroSpeedReport -match '(?m)^USB: [^\r\n]*, LinkStalled=False, LinkSpeedMbps=0, Metric=9999\r?$') "USB diagnostics distinguish a reachable link from its reported speed of 0 bps"
+    $usb.LinkSpeedBps = 426000000
+    $usb.IsLinkReachable = $false
     Assert-Behavior ($report -match '(?m)^ManifestPresent: True\r?$' -and
         $report -match '(?m)^LastInstallReport: Status=Partial, FailedSteps=ApolloDriver,NetworkAdapter\r?$') "Diagnostics retain manifest and named install-step results"
     $privateStep = "MySecretPC-RFCW999TEST"

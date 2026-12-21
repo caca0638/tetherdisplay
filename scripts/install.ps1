@@ -602,6 +602,48 @@ function Invoke-UsbDhcpSwitch([string]$adapterName, $backup) {
     return $exitCode
 }
 
+function Invoke-UsbPeerPing([ipaddress]$peer) {
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    try {
+        return ($ping.Send($peer, 300).Status -eq [System.Net.NetworkInformation.IPStatus]::Success)
+    } catch [System.Net.NetworkInformation.PingException] {
+        return $false
+    } finally {
+        $ping.Dispose()
+    }
+}
+
+function Test-UsbGatewayReachable($address, [int]$interfaceIndex) {
+    $prefix = [int]$address.PrefixLength
+    $local = $null
+    if ($prefix -lt 1 -or $prefix -gt 31 -or
+        -not [ipaddress]::TryParse([string]$address.IPAddress, [ref]$local) -or
+        $local.AddressFamily -ne 'InterNetwork') { return $false }
+
+    $gateway = Get-NetRoute -InterfaceIndex $interfaceIndex -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+        Where-Object { $_.NextHop -ne '0.0.0.0' } | Sort-Object RouteMetric | Select-Object -First 1
+    $peer = $null
+    if (-not [ipaddress]::TryParse([string]$gateway.NextHop, [ref]$peer) -or
+        $peer.AddressFamily -ne 'InterNetwork' -or $peer.Equals($local) -or
+        [ipaddress]::IsLoopback($peer)) { return $false }
+
+    $localBytes = $local.GetAddressBytes()
+    $peerBytes = $peer.GetAddressBytes()
+    if ($peerBytes[0] -eq 0 -or $peerBytes[0] -ge 224 -or
+        ($peerBytes[0] -eq 169 -and $peerBytes[1] -eq 254)) { return $false }
+    for ($i = 0; $i -lt 4; $i++) {
+        $bits = [Math]::Min(8, $prefix - 8 * $i)
+        if ($bits -le 0) { break }
+        if (($localBytes[$i] -shr (8 - $bits)) -ne ($peerBytes[$i] -shr (8 - $bits))) { return $false }
+    }
+
+    # Ping chooses its route automatically. Require an on-link route on this USB adapter.
+    $onLink = Find-NetRoute -RemoteIPAddress $peer.IPAddressToString -ErrorAction SilentlyContinue |
+        Where-Object { $_.InterfaceIndex -eq $interfaceIndex -and $_.NextHop -eq '0.0.0.0' } |
+        Select-Object -First 1
+    return ($null -ne $onLink -and (Invoke-UsbPeerPing $peer))
+}
+
 function Wait-UsbLinkReady([string]$adapterName) {
     $adapterPattern = [WildcardPattern]::Escape($adapterName)
     for ($attempt = 0; $attempt -le 6; $attempt++) {
@@ -610,9 +652,11 @@ function Wait-UsbLinkReady([string]$adapterName) {
                 Where-Object { $_.Name -eq $adapterName } | Select-Object -First 1
             [uint64]$speedBps = 0
             # Speed is raw bps; LinkSpeed is a formatted, localized display value.
-            if ($adapter.Status -eq "Up" -and [uint64]::TryParse([string]$adapter.Speed, [ref]$speedBps) -and $speedBps -gt 0) {
+            if ($adapter.Status -eq "Up" -and [uint64]::TryParse([string]$adapter.Speed, [ref]$speedBps)) {
                 $address = Get-NetIPAddress -InterfaceIndex $adapter.InterfaceIndex -AddressFamily IPv4 -ErrorAction Stop |
-                    Where-Object { Test-UsableUsbIPv4Address $_ } | Select-Object -First 1
+                    Where-Object { (Test-UsableUsbIPv4Address $_) -and
+                        ($speedBps -gt 0 -or (Test-UsbGatewayReachable $_ $adapter.InterfaceIndex)) } |
+                    Select-Object -First 1
                 if ($address) { return $true }
             }
         } catch {

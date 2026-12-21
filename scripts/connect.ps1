@@ -416,17 +416,62 @@ function Get-AndroidUsbAdapter {
     return $candidates
 }
 
-function Test-UsbLinkStalled($adapter) {
+function Invoke-UsbPeerPing([ipaddress]$peer) {
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    try {
+        return ($ping.Send($peer, 300).Status -eq [System.Net.NetworkInformation.IPStatus]::Success)
+    } catch [System.Net.NetworkInformation.PingException] {
+        return $false
+    } finally {
+        $ping.Dispose()
+    }
+}
+
+function Test-UsbGatewayReachable($address, [int]$interfaceIndex) {
+    $prefix = [int]$address.PrefixLength
+    $local = $null
+    if ($prefix -lt 1 -or $prefix -gt 31 -or
+        -not [ipaddress]::TryParse([string]$address.IPAddress, [ref]$local) -or
+        $local.AddressFamily -ne 'InterNetwork') { return $false }
+
+    $gateway = Get-NetRoute -InterfaceIndex $interfaceIndex -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+        Where-Object { $_.NextHop -ne '0.0.0.0' } | Sort-Object RouteMetric | Select-Object -First 1
+    $peer = $null
+    if (-not [ipaddress]::TryParse([string]$gateway.NextHop, [ref]$peer) -or
+        $peer.AddressFamily -ne 'InterNetwork' -or $peer.Equals($local) -or
+        [ipaddress]::IsLoopback($peer)) { return $false }
+
+    $localBytes = $local.GetAddressBytes()
+    $peerBytes = $peer.GetAddressBytes()
+    if ($peerBytes[0] -eq 0 -or $peerBytes[0] -ge 224 -or
+        ($peerBytes[0] -eq 169 -and $peerBytes[1] -eq 254)) { return $false }
+    for ($i = 0; $i -lt 4; $i++) {
+        $bits = [Math]::Min(8, $prefix - 8 * $i)
+        if ($bits -le 0) { break }
+        if (($localBytes[$i] -shr (8 - $bits)) -ne ($peerBytes[$i] -shr (8 - $bits))) { return $false }
+    }
+
+    # Ping chooses its route automatically. Require an on-link route on this USB adapter.
+    $onLink = Find-NetRoute -RemoteIPAddress $peer.IPAddressToString -ErrorAction SilentlyContinue |
+        Where-Object { $_.InterfaceIndex -eq $interfaceIndex -and $_.NextHop -eq '0.0.0.0' } |
+        Select-Object -First 1
+    return ($null -ne $onLink -and (Invoke-UsbPeerPing $peer))
+}
+
+function Test-UsbLinkStalled($adapter, $address) {
     [uint64]$speedBps = 0
-    return ($null -ne $adapter -and [uint64]::TryParse([string]$adapter.Speed, [ref]$speedBps) -and $speedBps -eq 0)
+    if ($null -eq $adapter -or -not [uint64]::TryParse([string]$adapter.Speed, [ref]$speedBps) -or $speedBps -ne 0) {
+        return $false
+    }
+    return ($null -eq $address -or -not (Test-UsbGatewayReachable $address $adapter.InterfaceIndex))
 }
 
 function Get-ValidUsbIp($adapter) {
-    if (-not $adapter -or (Test-UsbLinkStalled $adapter)) { return $null }
+    if (-not $adapter) { return $null }
     $ipObj = Get-NetIPAddress -InterfaceIndex $adapter.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
              Where-Object { $_.AddressState -eq "Preferred" -and $_.IPAddress -and
                  $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -notlike "127.*" -and
-                 $_.IPAddress -ne "0.0.0.0" } |
+                 $_.IPAddress -ne "0.0.0.0" -and -not (Test-UsbLinkStalled $adapter $_) } |
              Select-Object -First 1
     if ($ipObj) { return $ipObj.IPAddress }
     return $null
@@ -626,7 +671,7 @@ function Connect-Once {
         $usbIp = Get-ValidUsbIp $usbAdapter
     }
 
-    if (Test-UsbLinkStalled $usbAdapter) {
+    if (-not $usbIp -and (Test-UsbLinkStalled $usbAdapter)) {
         Write-Host "[WAITING] USB adapter '$($usbAdapter.Name)' is stalled at 0 bps. Use Reset USB Link or reconnect the USB cable." -ForegroundColor Yellow
         return [PSCustomObject]@{ Success = $false; Verified = $false; Ip = $null; Reason = "USB link stalled at 0 bps" }
     }

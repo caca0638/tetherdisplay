@@ -43,7 +43,9 @@ On first launch, **TetherDisplay** shows a collapsible 4-step wizard that highli
 
 If the wizard reports a **USB link stalled at 0 bps**, click **Reset USB Link** and approve Windows’ prompt. From PowerShell, use `.\scripts\install.ps1 -ResetUsbLink -AdapterName "Ethernet 3" -NoPause`, substituting your exact USB adapter name. If the connection keeps dropping, check **Event Viewer → Windows Logs → System** for **Microsoft-Windows-NDIS** event **10400**, which records an adapter reset. Try a known-good USB data cable and a direct USB port before repeating setup.
 
-Use **Copy Diagnostics** to include driver health, display topology, USB link speed, interface metric, and setup-step results in a bug report. Review the summary before posting it.
+Since v3.3.5, TetherDisplay checks local USB reachability when a driver such as Microsoft’s inbox RNDIS driver (`wceisvista.inf`) reports 0 bps. A reply from the local USB peer lets setup continue even when the reported speed stays at zero.
+
+Use **Copy Diagnostics** to include driver health, display topology, USB stall status, reported link speed, interface metric, and setup-step results in a bug report. Review the summary before posting it.
 
 ---
 

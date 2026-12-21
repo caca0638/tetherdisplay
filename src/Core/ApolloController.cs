@@ -13,7 +13,7 @@ namespace TetherDisplay.Core
 {
     public sealed class ApolloController
     {
-        public const string AppVersion = "3.3.4";
+        public const string AppVersion = "3.3.5";
 
         private readonly string _rootDir;
         private const string ApolloConfigDir = @"C:\Program Files\Apollo\config";
@@ -867,7 +867,7 @@ namespace TetherDisplay.Core
                     ? Math.Round(usb.LinkSpeedBps / 1000000.0, 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
                     : "Unknown";
                 sb.AppendLine(string.Format(
-                    "USB: Found={0}, MultipleAdapters={1}, Apipa={2}, StaticIp={3}, HasGateway={4}, SubnetMismatch={5}, VpnActive={6}, WifiConnected={7}, LinkSpeedMbps={8}, Metric={9}",
+                    "USB: Found={0}, MultipleAdapters={1}, Apipa={2}, StaticIp={3}, HasGateway={4}, SubnetMismatch={5}, VpnActive={6}, WifiConnected={7}, LinkStalled={8}, LinkSpeedMbps={9}, Metric={10}",
                     usb.Found,
                     usb.MultipleAdaptersDetected,
                     usb.IsApipa,
@@ -876,6 +876,7 @@ namespace TetherDisplay.Core
                     snapshot.IsSubnetMismatch,
                     usb.IsVpnActive,
                     usb.IsWifiConnected,
+                    usb.IsLinkStalled,
                     linkSpeedMbps,
                     usb.InterfaceMetric.HasValue
                         ? (usb.InterfaceMetric.Value > 0 ? usb.InterfaceMetric.Value.ToString() : "Auto")
@@ -883,7 +884,7 @@ namespace TetherDisplay.Core
             }
             else
             {
-                sb.AppendLine("USB: Found=False, MultipleAdapters=False, Apipa=False, StaticIp=False, HasGateway=False, SubnetMismatch=False, VpnActive=False, WifiConnected=False, LinkSpeedMbps=Unknown, Metric=Unknown");
+                sb.AppendLine("USB: Found=False, MultipleAdapters=False, Apipa=False, StaticIp=False, HasGateway=False, SubnetMismatch=False, VpnActive=False, WifiConnected=False, LinkStalled=False, LinkSpeedMbps=Unknown, Metric=Unknown");
             }
 
             var adb = snapshot != null ? snapshot.Android : null;

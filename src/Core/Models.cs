@@ -38,7 +38,8 @@ namespace TetherDisplay.Core
         public bool HasDefaultGateway { get; set; }
         public int? InterfaceMetric { get; set; }
         public long LinkSpeedBps { get; set; }
-        public bool IsLinkStalled { get { return LinkSpeedBps == 0; } }
+        public bool IsLinkReachable { get; set; }
+        public bool IsLinkStalled { get { return LinkSpeedBps == 0 && !IsLinkReachable; } }
 
         public UsbAdapterCandidate()
         {
@@ -71,7 +72,8 @@ namespace TetherDisplay.Core
         public bool HasDefaultGateway { get; set; }
         public int? InterfaceMetric { get; set; }
         public long LinkSpeedBps { get; set; }
-        public bool IsLinkStalled { get { return Found && LinkSpeedBps == 0; } }
+        public bool IsLinkReachable { get; set; }
+        public bool IsLinkStalled { get { return Found && LinkSpeedBps == 0 && !IsLinkReachable; } }
         public bool IsVpnActive { get; set; }
         public string ActiveVpnName { get; set; }
         public bool IsWifiConnected { get; set; }

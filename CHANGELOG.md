@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.3.5
+
+- Fixed false stalled-link reports from USB tethering drivers such as Microsoft’s inbox RNDIS driver (`wceisvista.inf`). When the driver reports 0 bps, the wizard and PowerShell scripts check local USB reachability before rejecting the link. Diagnostics show both stall status and driver-reported speed.
+
 ## v3.3.4
 
 - Recognized Apollo targets in Windows Clone mode so the setup wizard can offer Extend and the connector can verify the stream.

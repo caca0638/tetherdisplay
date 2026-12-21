@@ -41,7 +41,9 @@
 
 Sihirbaz **USB hattının 0 bps’de takıldığını** gösterirse **USB Hattını Yenile**’ye tıklayıp Windows onayını verin. PowerShell’de `.\scripts\install.ps1 -ResetUsbLink -AdapterName "Ethernet 3" -NoPause` komutunu kendi USB adaptörünüzün tam adıyla çalıştırabilirsiniz. Kesinti tekrarlanırsa **Olay Görüntüleyicisi → Windows Günlükleri → Sistem** altında **Microsoft-Windows-NDIS** kaynağının **10400** numaralı olayına bakın. Bu olay adaptörün sıfırlandığını bildirir. Kurulumu tekrarlamadan önce çalıştığından emin olduğunuz bir USB veri kablosunu ve bilgisayarın üzerindeki bir USB portunu deneyin.
 
-Hata bildirimi için **Teşhis Kopyala** ile sürücü durumunu, ekran topolojisini, USB bağlantı hızını, arayüz metriğini ve kurulum adımlarının sonucunu alabilirsiniz. Özeti paylaşmadan önce gözden geçirin.
+v3.3.5’ten itibaren TetherDisplay, Windows’un yerleşik RNDIS sürücüsü (`wceisvista.inf`) gibi bir sürücü 0 bps bildirdiğinde yerel USB bağlantısını kontrol eder. USB bağlantısının diğer ucundan yanıt gelirse bildirilen hız sıfır olsa da kurulum devam eder.
+
+Hata bildirimi için **Teşhis Kopyala** ile sürücü durumunu, ekran topolojisini, USB hattının takılma durumunu, sürücünün bildirdiği bağlantı hızını, arayüz metriğini ve kurulum adımlarının sonucunu alabilirsiniz. Özeti paylaşmadan önce gözden geçirin.
 
 ---
 
